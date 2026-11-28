@@ -15,4 +15,7 @@ paths = [
   # The compatibility corpus's expected reports quote the identity tokens of the built-in test
   # issuer (the `test-issuer` feature: a key generated for the tests, trusted nowhere else).
   '''^core/signpdf-core/tests/corpus/v\d+/[^/]+/[^/]+\.report\.json$''',
+  # Fuzz inputs that found a bug are mutated copies of those reports' envelopes, so they quote
+  # the same test issuer's tokens (core/fuzz/regressions/, replayed by tests/fuzz_regressions.rs).
+  '''^core/fuzz/regressions/[^/]+/[^/]+$''',
 ]

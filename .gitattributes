@@ -7,3 +7,5 @@
 # cargo vet compares its store files byte for byte with what it would write, with LF endings:
 # with core.autocrlf=true (the Windows default) `cargo vet --locked` would fail on every line.
 core/supply-chain/** text eol=lf
+# Fuzz inputs that found a bug are replayed byte for byte.
+core/fuzz/regressions/** binary

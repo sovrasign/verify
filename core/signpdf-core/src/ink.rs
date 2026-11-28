@@ -73,9 +73,45 @@ const MAX_COORD: f32 = 1e6;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SignatureDrawing {
     /// Pen strokes drawn by hand.
-    Drawn { strokes: InkStrokes },
+    Drawn {
+        #[serde(deserialize_with = "finite_strokes")]
+        strokes: InkStrokes,
+    },
     /// The outlines of a typed name, filled.
-    Typed { paths: InkPaths },
+    Typed {
+        #[serde(deserialize_with = "finite_paths")]
+        paths: InkPaths,
+    },
+}
+
+/// A JSON number too large for an `f32` reads as an infinite coordinate, which JSON cannot write
+/// back (it would come out as `null`): a drawing that holds one does not decode, so every
+/// drawing that decodes also encodes and reads back the same. Finite coordinates beyond the
+/// drawing limits still decode, for the verifier to report ([`SignatureDrawing::validate`]).
+const NOT_FINITE: &str = "a drawing coordinate is not a finite 32-bit number";
+
+fn finite_strokes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<InkStrokes, D::Error> {
+    let strokes = InkStrokes::deserialize(d)?;
+    if strokes.iter().flatten().flatten().all(|v| v.is_finite()) {
+        Ok(strokes)
+    } else {
+        Err(serde::de::Error::custom(NOT_FINITE))
+    }
+}
+
+fn finite_paths<'de, D: serde::Deserializer<'de>>(d: D) -> Result<InkPaths, D::Error> {
+    let paths = InkPaths::deserialize(d)?;
+    if paths
+        .iter()
+        .flatten()
+        .flat_map(PathSegment::points)
+        .flatten()
+        .all(f32::is_finite)
+    {
+        Ok(paths)
+    } else {
+        Err(serde::de::Error::custom(NOT_FINITE))
+    }
 }
 
 impl SignatureDrawing {
@@ -661,6 +697,34 @@ mod tests {
                 serde_json::from_str::<SignatureDrawing>(bad).is_err(),
                 "{bad}"
             );
+        }
+    }
+
+    /// Found by the `envelope_json` fuzz target: a number too large for an `f32` read as an
+    /// infinite coordinate, wrote back as `null` and no longer read. It no longer reads.
+    #[test]
+    fn a_coordinate_too_large_for_f32_does_not_read() {
+        let huge = "1".repeat(65);
+        for bad in [
+            format!(r#"{{"kind":"typed","paths":[[[0,0],[{huge}.5,1]]]}}"#),
+            format!(r#"{{"kind":"typed","paths":[[[0,0],[1,2,3,4,5,-{huge}]]]}}"#),
+            format!(r#"{{"kind":"drawn","strokes":[[[0,0],[1,{huge}]]]}}"#),
+            r#"{"kind":"drawn","strokes":[[[0,0],[1,4e38]]]}"#.to_string(),
+        ] {
+            let err = serde_json::from_str::<SignatureDrawing>(&bad).unwrap_err();
+            assert!(err.to_string().contains("not a finite"), "{bad}: {err}");
+        }
+        // The largest f32, and finite values beyond the drawing limits, still read (and write
+        // back the same); validate() reports the latter.
+        for ok in [
+            r#"{"kind":"drawn","strokes":[[[0,0],[1,3.4028235e38]]]}"#,
+            r#"{"kind":"typed","paths":[[[0,0],[2e7,1]]]}"#,
+        ] {
+            let d: SignatureDrawing = serde_json::from_str(ok).unwrap();
+            let back: SignatureDrawing =
+                serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+            assert_eq!(back, d, "{ok}");
+            assert!(d.validate().is_err(), "{ok}");
         }
     }
 }
