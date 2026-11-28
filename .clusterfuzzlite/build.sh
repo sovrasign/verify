@@ -32,6 +32,8 @@ for i, report in enumerate(sorted(src.rglob("*.report.json"))):
     if env:
         (out / f"{i:04d}.json").write_text(json.dumps(env, separators=(",", ":")), encoding="utf-8")
 PY
+# Inputs that once found a bug (core/fuzz/regressions/<target>/) seed their target too; the
+# engine's fuzz_regressions test replays them on every check.
 for t in $targets; do
   case "$t" in
     envelope_json) dir="$seeds/json" ;;
@@ -39,4 +41,8 @@ for t in $targets; do
     *) dir="$seeds/pdf" ;;
   esac
   (cd "$dir" && zip -q -r "$OUT/${t}_seed_corpus.zip" .)
+  reg="$SRC/signpdf/core/fuzz/regressions/$t"
+  if [ -d "$reg" ]; then
+    (cd "$reg" && zip -q -r "$OUT/${t}_seed_corpus.zip" .)
+  fi
 done
