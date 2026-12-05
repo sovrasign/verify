@@ -3,6 +3,8 @@
 //! This CLI is the headless wrapper called out in Phase 1 of the implementation plan. It
 //! is intended for automated testing and as a free, offline standalone verifier.
 
+mod mcp;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -221,6 +223,11 @@ enum Cmd {
         /// Emit the full machine-readable report as JSON.
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        trust: TrustArgs,
+    },
+    /// Run a local MCP server on stdin and stdout so an AI app can check signed PDFs on this computer. It makes no network calls.
+    Mcp {
         #[command(flatten)]
         trust: TrustArgs,
     },
@@ -844,6 +851,11 @@ fn run(cli: Cli) -> Result<()> {
             issuer,
         } => cmd_login(&oidc, client_id, issuer),
         Cmd::Verify { input, json, trust } => cmd_verify(&input, json, &trust.load()?),
+        Cmd::Mcp { trust } => mcp::serve(
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+            &trust.load()?,
+        ),
         Cmd::Certificate { input, out, trust } => {
             let pdf = fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
             let cert = completion_certificate(&pdf, &trust.load()?)?;

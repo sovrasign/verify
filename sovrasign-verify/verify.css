@@ -92,11 +92,14 @@ header.top { background: var(--card); border-bottom: 1px solid var(--line); }
 .top-nav { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .top-nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 10px; border-radius: 8px; color: var(--text); font-weight: 600; text-decoration: none; }
 .top-nav a:hover { background: var(--code-bg); color: var(--ink-strong); }
-/* The brand tile links to the Sovrasign home page; its colours are the brand files' (brand/sovrasign/icon). */
-.home { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; color: inherit; text-decoration: none; }
-.home span { font-weight: 700; }
-.home:hover span { text-decoration: underline; }
-.tile { flex: none; border-radius: 6px; }
+/* The brand wordmark links to the Sovrasign home page (bf-web-pages-header-wordmark): build.mjs puts
+   brand/sovrasign/logo.svg inline, and logo-dark.svg beside it for dark mode (one shown per theme).
+   26 px high, 22 on phones, the app bar's size. */
+.home { display: inline-flex; align-items: center; min-height: 44px; margin-inline-end: 6px; color: inherit; text-decoration: none; }
+.wordmark { display: block; flex: none; width: 123px; height: 26px; }
+@media (max-width: 639px) { .wordmark { width: 104px; height: 22px; } }
+.wm-dark { display: none; }
+@media (prefers-color-scheme: dark) { .wm-light { display: none; } .wm-dark { display: block; } }
 
 main { max-width: 860px; margin: 0 auto; padding: 16px; }
 .intro h1 { font-size: 26px; margin: 8px 0 6px; }

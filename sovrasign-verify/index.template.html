@@ -21,15 +21,16 @@
 <body>
   <!-- The credit line names no engine; it links to the public repository,
        github.com/sovrasign/verify, once that repository exists. -->
-  <!-- The brand tile (brand/sovrasign/icon/favicon.svg, the app's: build.mjs puts it in place of
-       the tile comment, inline so the page loads nothing else). It links to the Sovrasign home page. -->
+  <!-- The brand wordmark (brand/sovrasign/logo.svg, logo-dark.svg's colours in dark mode: build.mjs
+       puts it in place of the wordmark comment, inline so the page loads nothing else). It links to
+       the Sovrasign home page. -->
   <!-- Header and footer like the site's (web/site/src/lib/layout.mjs, bf-verifier-page-look): links to
        the site's pages on the same host (../site/), which build.mjs allows as the only links out.
        Ten languages: verify.js puts the words of l10n/verify_<lang>.arb into every element
        with data-l10n (data-l10n-touch on phones); the English here is the first paint. -->
   <header class="top">
     <div class="top-inner">
-      <p class="brand"><a class="home" href="../site/"><!--tile--><span>Sovrasign</span></a> <strong>Verify</strong></p>
+      <p class="brand"><a class="home" href="../site/"><!--wordmark--></a> <strong>Verify</strong></p>
       <ul class="top-nav">
         <li><a href="../site/verify-a-document/" data-l10n="nav_how">How checking works</a></li>
         <li><a href="../site/help/" data-l10n="nav_help">Help</a></li>

@@ -41,11 +41,13 @@
 
 pub mod algorithms;
 pub mod certificate;
+pub mod conditions;
 pub mod container;
 pub mod crypto;
 pub mod currency;
 pub mod dates;
 pub mod decimal;
+pub mod describe;
 pub mod digest;
 pub mod documents;
 pub mod error;
@@ -85,14 +87,20 @@ pub use keystore::{FileKeyStore, Identity, KeyStore};
 
 pub use algorithms::{Algorithm, AlgorithmPolicy, AlgorithmPolicyStatus, AlgorithmRule};
 pub use certificate::{completion_certificate, completion_certificate_named};
+pub use conditions::{
+    check_conditions, Condition, ConditionField, ConditionFieldError, NumberComparison,
+    CODE_LATER_RECIPIENT, CODE_LOOP, CODE_UNKNOWN_FIELD,
+};
 pub use currency::{Currency, PaymentDue, DEFAULT_MAX_PAYMENT_MAJOR_UNITS};
 pub use dates::DateFormat;
 pub use decimal::{Decimal, DecimalError};
+pub use describe::{describe_signatures, SignatureCheck, SignatureDescription, SigningTimeSource};
 pub use digest::DocumentDigests;
 #[cfg(windows)]
 pub use dpapi::DpapiKeyStore;
 pub use formats::{
-    check_length, FieldCheck, Format, FormatError, LengthRule, ValueFormat, ValueFormatKind,
+    check_length, find_card_number, find_card_number_in_json, FieldCheck, Format, FormatError,
+    LengthRule, ValueFormat, ValueFormatKind,
 };
 pub use formula::{
     check_formula_fields, compute_formula_fields, Formula, FormulaError, FormulaFieldError,
