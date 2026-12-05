@@ -41,20 +41,37 @@ pub const MAX_REPEAT: u32 = 1000;
 /// Most steps a compiled pattern may have (counted repeats are expanded, so `\d{4}` is four).
 pub const MAX_PROGRAM: usize = 2000;
 
-/// Why a pattern is refused at preparation (an English sentence for the preparer).
+/// Why a pattern is refused at preparation (a stable code and an English sentence).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PatternError(String);
+pub struct PatternError {
+    code: &'static str,
+    message: String,
+}
+
+impl PatternError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        PatternError {
+            code,
+            message: message.into(),
+        }
+    }
+
+    /// A stable reason code in `snake_case`.
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+}
 
 impl fmt::Display for PatternError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
 impl std::error::Error for PatternError {}
 
-fn err<T>(msg: impl Into<String>) -> Result<T, PatternError> {
-    Err(PatternError(msg.into()))
+fn err<T>(code: &'static str, message: impl Into<String>) -> Result<T, PatternError> {
+    Err(PatternError::new(code, message))
 }
 
 /// A compiled custom pattern. Compare with [`Pattern::source`]: two patterns are equal when
@@ -77,15 +94,19 @@ impl Pattern {
     /// Compile `source`, or say why it is refused.
     pub fn new(source: &str) -> Result<Pattern, PatternError> {
         if source.is_empty() {
-            return err("the pattern is empty");
+            return err("empty_pattern", "the pattern is empty");
         }
         if source.chars().count() > MAX_PATTERN_CHARS {
-            return err(format!(
-                "the pattern is longer than {MAX_PATTERN_CHARS} characters"
-            ));
+            return err(
+                "pattern_too_long",
+                format!("the pattern is longer than {MAX_PATTERN_CHARS} characters"),
+            );
         }
         if source.chars().any(char::is_control) {
-            return err("the pattern contains a control character");
+            return err(
+                "control_character_in_pattern",
+                "the pattern contains a control character",
+            );
         }
         let mut body = source.strip_prefix('^').unwrap_or(source);
         // A trailing `$` is an anchor unless it is escaped (`\$`).
@@ -100,12 +121,19 @@ impl Pattern {
         let node = parser.alternation()?;
         if parser.pos != chars.len() {
             // Only an unmatched `)` stops the top-level parse early.
-            return err("the pattern has a ')' without its '('");
+            return err(
+                "invalid_pattern_syntax",
+                "the pattern has a ')' without its '('",
+            );
         }
         if node.size() > MAX_PROGRAM {
-            return err(format!(
-                "the pattern is too complex (its repeats expand to more than {MAX_PROGRAM} steps)"
-            ));
+            return err(
+                "pattern_too_complex",
+                format!(
+                    "the pattern is too complex (its repeats expand to more than \
+                     {MAX_PROGRAM} steps)"
+                ),
+            );
         }
         let mut program = Vec::new();
         compile(&node, &mut program);
@@ -294,19 +322,23 @@ impl Parser<'_> {
 
     fn atom(&mut self) -> Result<Node, PatternError> {
         let Some(c) = self.next() else {
-            return err("the pattern ends too early");
+            return err("invalid_pattern_syntax", "the pattern ends too early");
         };
         Ok(match c {
             '(' => {
                 if self.eat('?') && !self.eat(':') {
                     return err(
+                        "unsupported_group",
                         "the pattern uses a '(?' group: look-around, named groups and flags are \
                          not supported (only '(?:...)')",
                     );
                 }
                 let inner = self.alternation()?;
                 if !self.eat(')') {
-                    return err("the pattern has a '(' without its ')'");
+                    return err(
+                        "invalid_pattern_syntax",
+                        "the pattern has a '(' without its ')'",
+                    );
                 }
                 inner
             }
@@ -314,18 +346,25 @@ impl Parser<'_> {
             '.' => Node::Char(Matcher::Any),
             '\\' => Node::Char(self.escape(false)?),
             '*' | '+' | '?' | '{' => {
-                return err(format!("the pattern has a '{c}' with nothing to repeat"));
+                return err(
+                    "invalid_pattern_syntax",
+                    format!("the pattern has a '{c}' with nothing to repeat"),
+                );
             }
             ']' | '}' => {
-                return err(format!(
-                    "the pattern has a '{c}' that must be escaped as '\\{c}'"
-                ));
+                return err(
+                    "invalid_pattern_syntax",
+                    format!("the pattern has a '{c}' that must be escaped as '\\{c}'"),
+                );
             }
             '^' | '$' => {
-                return err(format!(
-                    "the pattern has a '{c}' inside it (the whole value always has to match; \
-                     write '\\{c}' for the character itself)"
-                ));
+                return err(
+                    "invalid_pattern_syntax",
+                    format!(
+                        "the pattern has a '{c}' inside it (the whole value always has to match; \
+                         write '\\{c}' for the character itself)"
+                    ),
+                );
             }
             c => Node::Char(Matcher::Literal(c)),
         })
@@ -334,7 +373,10 @@ impl Parser<'_> {
     /// An escape after its `\`, inside a class or not.
     fn escape(&mut self, in_class: bool) -> Result<Matcher, PatternError> {
         let Some(c) = self.next() else {
-            return err("the pattern ends with a lone '\\'");
+            return err(
+                "invalid_pattern_syntax",
+                "the pattern ends with a lone '\\'",
+            );
         };
         let class = |item| Matcher::Class {
             items: vec![item],
@@ -351,13 +393,19 @@ impl Parser<'_> {
             't' => Matcher::Literal('\t'),
             c if c.is_ascii_punctuation() => Matcher::Literal(c),
             c if c.is_ascii_digit() => {
-                return err("the pattern uses a back-reference, which is not supported");
+                return err(
+                    "unsupported_backreference",
+                    "the pattern uses a back-reference, which is not supported",
+                );
             }
             c => {
-                return err(format!(
-                    "the pattern uses '\\{c}', which is not supported{}",
-                    if in_class { " in a class" } else { "" }
-                ));
+                return err(
+                    "unsupported_escape",
+                    format!(
+                        "the pattern uses '\\{c}', which is not supported{}",
+                        if in_class { " in a class" } else { "" }
+                    ),
+                );
             }
         })
     }
@@ -369,14 +417,18 @@ impl Parser<'_> {
         let mut first = true;
         loop {
             let Some(c) = self.next() else {
-                return err("the pattern has a '[' without its ']'");
+                return err(
+                    "invalid_pattern_syntax",
+                    "the pattern has a '[' without its ']'",
+                );
             };
             let single = match c {
                 ']' if !first => break,
                 ']' | '[' => {
-                    return err(format!(
-                        "the pattern has a '{c}' inside a class: escape it as '\\{c}'"
-                    ));
+                    return err(
+                        "invalid_pattern_syntax",
+                        format!("the pattern has a '{c}' inside a class: escape it as '\\{c}'"),
+                    );
                 }
                 '\\' => match self.escape(true)? {
                     Matcher::Literal(l) => l,
@@ -396,18 +448,32 @@ impl Parser<'_> {
                 let hi = match self.next() {
                     Some('\\') => match self.escape(true)? {
                         Matcher::Literal(l) => l,
-                        _ => return err("a range in the pattern ends with a class such as \\d"),
+                        _ => {
+                            return err(
+                                "invalid_pattern_syntax",
+                                "a range in the pattern ends with a class such as \\d",
+                            )
+                        }
                     },
                     Some('[') => {
-                        return err("the pattern has a '[' inside a class: escape it as '\\['")
+                        return err(
+                            "invalid_pattern_syntax",
+                            "the pattern has a '[' inside a class: escape it as '\\['",
+                        )
                     }
                     Some(h) => h,
-                    None => return err("the pattern has a '[' without its ']'"),
+                    None => {
+                        return err(
+                            "invalid_pattern_syntax",
+                            "the pattern has a '[' without its ']'",
+                        )
+                    }
                 };
                 if hi < single {
-                    return err(format!(
-                        "the range '{single}-{hi}' in the pattern is backwards"
-                    ));
+                    return err(
+                        "invalid_pattern_syntax",
+                        format!("the range '{single}-{hi}' in the pattern is backwards"),
+                    );
                 }
                 items.push(ClassItem::Range(single, hi));
             } else {
@@ -433,6 +499,7 @@ impl Parser<'_> {
         self.pos += 1;
         if matches!(self.peek(), Some('*' | '+' | '?' | '{')) {
             return err(
+                "unsupported_quantifier",
                 "the pattern repeats a repeat (lazy and possessive quantifiers such as '*?' are \
                  not supported)",
             );
@@ -453,7 +520,10 @@ impl Parser<'_> {
     /// `n}`, `n,}` or `n,m}` after a `{`; leaves the position on the `}`'s next character.
     fn counts(&mut self) -> Result<(u32, Option<u32>), PatternError> {
         let bad = || {
-            PatternError("the pattern has a '{' that is not a count such as {3} or {2,5}".into())
+            PatternError::new(
+                "invalid_repeat",
+                "the pattern has a '{' that is not a count such as {3} or {2,5}",
+            )
         };
         let min = self.number().ok_or_else(bad)?;
         let max = if self.eat(',') {
@@ -469,12 +539,16 @@ impl Parser<'_> {
             return Err(bad());
         }
         if min > MAX_REPEAT || max.is_some_and(|m| m > MAX_REPEAT) {
-            return err(format!(
-                "the pattern repeats something more than {MAX_REPEAT} times"
-            ));
+            return err(
+                "invalid_repeat",
+                format!("the pattern repeats something more than {MAX_REPEAT} times"),
+            );
         }
         if max.is_some_and(|m| m < min) {
-            return err("the pattern has a count whose maximum is below its minimum");
+            return err(
+                "invalid_repeat",
+                "the pattern has a count whose maximum is below its minimum",
+            );
         }
         Ok((min, max))
     }
@@ -714,6 +788,27 @@ mod tests {
         let max_len = "a".repeat(MAX_PATTERN_CHARS);
         assert!(Pattern::new(&max_len).is_ok());
         assert!(Pattern::new("\\d{1000}").is_ok());
+    }
+
+    #[test]
+    fn refusals_have_stable_reason_codes() {
+        let too_long = "a".repeat(MAX_PATTERN_CHARS + 1);
+        for (p, code) in [
+            ("", "empty_pattern"),
+            (too_long.as_str(), "pattern_too_long"),
+            ("a\u{0}", "control_character_in_pattern"),
+            ("((a{1000}){1000}){1000}", "pattern_too_complex"),
+            ("(?=a)a", "unsupported_group"),
+            ("(?<=a)b", "unsupported_group"),
+            ("(a)\\1", "unsupported_backreference"),
+            ("\\p{L}", "unsupported_escape"),
+            ("a*?", "unsupported_quantifier"),
+            ("a{3,2}", "invalid_repeat"),
+            ("(a", "invalid_pattern_syntax"),
+        ] {
+            let error = Pattern::new(p).unwrap_err();
+            assert_eq!(error.code(), code, "{p:?}: {error}");
+        }
     }
 
     #[test]

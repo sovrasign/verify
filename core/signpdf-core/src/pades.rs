@@ -352,7 +352,7 @@ const IMAGE_PLACEHOLDER: &[u8] = b"image bytes not loaded";
 
 /// What a parse keeps of a large image's bytes (see [`load_for_inspection`]).
 #[derive(Clone, Copy)]
-enum ImageBytes {
+pub(crate) enum ImageBytes {
     /// A fixed placeholder: for parses that never look at image content.
     Drop,
     /// The SHA-256 of the bytes: for parses whose objects are compared ([`audit_increment`]),
@@ -385,7 +385,7 @@ fn is_image_xobject(dict: &Dictionary) -> bool {
 /// never gives out `&mut Document`, so it can be neither changed nor saved (every lopdf writer
 /// takes `&mut self`). The engine builds its output from the input bytes and from dictionaries
 /// copied out of the parse, which never contain streams.
-struct Inspected(Document);
+pub(crate) struct Inspected(Document);
 
 impl std::ops::Deref for Inspected {
     type Target = Document;
@@ -413,7 +413,7 @@ impl std::ops::Deref for Inspected {
 ///
 /// What this changes for the increment audit, and why it is as strict as comparing bytes, is in
 /// the security review `docs/SECURITY_REVIEW_LOAD_FILTER.md`.
-fn load_for_inspection(pdf: &[u8], images: ImageBytes) -> lopdf::Result<Inspected> {
+pub(crate) fn load_for_inspection(pdf: &[u8], images: ImageBytes) -> lopdf::Result<Inspected> {
     // lopdf 0.42 calls the filter on every top-level object as it is read, before it unpacks
     // object streams, and keeps the object as the filter left it (only a `None` return, which
     // drops the object, matters there). It then calls the filter on every object unpacked from
@@ -1847,7 +1847,7 @@ pub fn pades_verify_all_with(digests: &DocumentDigests<'_>) -> Result<PadesScan>
 }
 
 /// Parse and bounds-check a `/ByteRange`, returning `(len1, start2, len2)` (start1 is always 0).
-fn checked_byte_range(br: &[i64], file_len: usize) -> Result<(usize, usize, usize)> {
+pub(crate) fn checked_byte_range(br: &[i64], file_len: usize) -> Result<(usize, usize, usize)> {
     if br.len() != 4 || br.iter().any(|&v| v < 0) {
         return Err(pades("malformed ByteRange"));
     }
@@ -5061,7 +5061,7 @@ fn pdf_text_string(s: &str) -> String {
 /// The text of a PDF string object: UTF-16BE when it starts with that byte-order mark (see
 /// [`pdf_text_string`]), otherwise its bytes as UTF-8, which is how ASCII strings read. Bytes
 /// that do not decode become U+FFFD, so a malformed string never equals an expected text.
-fn decode_text_string(bytes: &[u8]) -> String {
+pub(crate) fn decode_text_string(bytes: &[u8]) -> String {
     let Some(utf16) = bytes.strip_prefix(&[0xFE, 0xFF]) else {
         return String::from_utf8_lossy(bytes).to_string();
     };
