@@ -110,6 +110,7 @@ pub fn decode_envelope(bytes: &[u8]) -> Result<Envelope> {
         ))),
         VersionSupport::Supported => decode_supported(version, bytes).and_then(|env| {
             refuse_record_initials(&env)?;
+            refuse_attachment_fields(&env)?;
             Ok(env)
         }),
     }
@@ -128,6 +129,7 @@ fn decode_supported(version: u64, bytes: &[u8]) -> Result<Envelope> {
         10 => v10::decode(bytes),
         11 => v11::decode(bytes),
         12 => v12::decode(bytes),
+        13 => v13::decode(bytes),
         // `support` and this table must list the same versions.
         v => Err(SignPdfError::Workflow(format!(
             "internal error: no decoder for supported envelope schema version {v}"
@@ -145,6 +147,17 @@ pub fn encode_envelope(env: &Envelope) -> Result<Vec<u8>> {
             env.schema_version
         )));
     }
+    if env.schema_version < ATTACHMENTS_FROM
+        && env
+            .fields
+            .iter()
+            .any(|f| f.field_type == crate::model::FieldType::Attachment)
+    {
+        return Err(SignPdfError::Workflow(format!(
+            "a version-{} envelope cannot hold an attachment field",
+            env.schema_version
+        )));
+    }
     match env.schema_version {
         3 => v3::encode(env),
         4 => v4::encode(env),
@@ -156,6 +169,7 @@ pub fn encode_envelope(env: &Envelope) -> Result<Vec<u8>> {
         10 => v10::encode(env),
         11 => v11::encode(env),
         12 => v12::encode(env),
+        13 => v13::encode(env),
         v if support(u64::from(v)) == VersionSupport::Newer => {
             Err(newer_version_error(u64::from(v)))
         }
@@ -451,11 +465,8 @@ mod v11 {
 /// Version 12 (November 2026): version 11 whose signers choose their initials. The envelope's
 /// `initials_rule` is `signer-v1` (and only that), and a signed record whose signer has an
 /// initials stamp keeps the letters they chose (`initials`, 1 to 3 letters,
-/// [`crate::initials::check_signer_initials`]). Experimental: it may change in place before
-/// documents of it are on a hosted service. It is the shape of today's [`Envelope`], so it
-/// decodes and encodes directly. Once a version is stable, its module keeps reading and writing
-/// its own JSON shape when the model changes, mapping it to and from the new model without
-/// losing anything its signatures cover (as [`v3`] does).
+/// [`crate::initials::check_signer_initials`]). Its JSON is that of version 13 without
+/// attachment fields, which it refuses ([`refuse_attachment_fields`]).
 mod v12 {
     use super::*;
 
@@ -467,6 +478,45 @@ mod v12 {
     pub(super) fn encode(env: &Envelope) -> Result<Vec<u8>> {
         encode_with_initials_rule(env, 12)
     }
+}
+
+/// Version 13 (December 2026): version 12 with attachment fields (`field_type` `attachment`,
+/// [`crate::attachments`]): the signer's files are embedded in their revision and the field's
+/// value lists each one's name, type, size and SHA-256. It is the shape of today's [`Envelope`],
+/// so it decodes and encodes directly. Once a version is stable, its module keeps reading and
+/// writing its own JSON shape when the model changes, mapping it to and from the new model
+/// without losing anything its signatures cover (as [`v3`] does).
+mod v13 {
+    use super::*;
+
+    pub(super) fn decode(bytes: &[u8]) -> Result<Envelope> {
+        let value = levels_json(bytes, 13)?;
+        decode_with_initials_rule(value, 13)
+    }
+
+    pub(super) fn encode(env: &Envelope) -> Result<Vec<u8>> {
+        encode_with_initials_rule(env, 13)
+    }
+}
+
+/// The first version with attachment fields.
+pub const ATTACHMENTS_FROM: u32 = 13;
+
+/// Only version 13 and later have attachment fields: an older envelope holding one is not of its
+/// version.
+fn refuse_attachment_fields(env: &Envelope) -> Result<()> {
+    if env.schema_version < ATTACHMENTS_FROM
+        && env
+            .fields
+            .iter()
+            .any(|f| f.field_type == crate::model::FieldType::Attachment)
+    {
+        return Err(invalid(
+            env.schema_version,
+            "it has an attachment field, which only version 13 and later have".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The first version whose signers choose their initials (`signer-v1`, records' `initials`).
@@ -1174,6 +1224,37 @@ mod tests {
             env.initials_rule = Some(rule_of_version(v));
         }
         env
+    }
+
+    #[test]
+    fn only_version_13_holds_attachment_fields() {
+        let field: crate::model::Field = serde_json::from_value(serde_json::json!({
+            "id": "a1", "field_type": "attachment", "page": 0,
+            "rect": {"x": 0.0, "y": 0.0, "w": 100.0, "h": 20.0},
+            "assigned_signer": "s1", "required": false,
+        }))
+        .unwrap();
+        let mut env = blank(13);
+        env.fields.push(field.clone());
+        let bytes = encode_envelope(&env).unwrap();
+        assert_eq!(decode_envelope(&bytes).unwrap(), env);
+        for v in [8, 12] {
+            let mut old = blank(v);
+            old.fields.push(field.clone());
+            assert!(
+                encode_envelope(&old).is_err(),
+                "v{v} writes no attachment field"
+            );
+            let mut json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            json["schema_version"] = v.into();
+            if v < 9 {
+                json.as_object_mut().unwrap().remove("initials_rule");
+            } else {
+                json["initials_rule"] = rule_of_version(v).as_str().into();
+            }
+            let err = decode_envelope(&serde_json::to_vec(&json).unwrap()).unwrap_err();
+            assert!(err.to_string().contains("attachment field"), "v{v}: {err}");
+        }
     }
 
     #[test]

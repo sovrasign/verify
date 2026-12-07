@@ -544,6 +544,39 @@ fn the_newest_version_has_signer_chosen_initials_in_the_corpus() {
     );
 }
 
+#[test]
+fn the_newest_version_has_an_attached_file_in_the_corpus() {
+    // From version 13 a signer's attachment field lists the files embedded in their revision.
+    // In `signpdf demo`'s envelope of several documents Bob attaches PO-2026-118.pdf.
+    if SCHEMA_VERSION < 13 {
+        return;
+    }
+    let mut seen = Vec::new();
+    for set in fixture_sets()
+        .into_iter()
+        .filter(|s| s.version == SCHEMA_VERSION)
+    {
+        let trust = set.trust();
+        for pdf_path in set.pdfs() {
+            let report = verify(&std::fs::read(&pdf_path).unwrap(), &trust).unwrap();
+            if !report.valid {
+                continue;
+            }
+            for s in &report.signatures {
+                for a in &s.attachments {
+                    assert!(a.embedded, "{}: {a:?}", pdf_path.display());
+                    seen.push(a.name.clone());
+                }
+            }
+        }
+    }
+    assert!(
+        seen.iter().any(|n| n == "PO-2026-118.pdf"),
+        "the v{SCHEMA_VERSION} corpus has no attached file: add a fixture set from a commit \
+         whose demo has Bob attach one (scripts/make-schema-corpus.sh)"
+    );
+}
+
 /// Version 10's `stamp`: the newest corpus has a valid document whose preparer chose a word and
 /// a green box, drawn as such, and one without a choice, drawn with the legacy word on yellow.
 #[test]
@@ -884,10 +917,13 @@ fn field_values_for(pdf: &[u8], email: &str) -> Vec<(String, String)> {
                 let format = f.number_format.clone().unwrap_or_default();
                 format.check(format.min.as_deref().unwrap_or("0")).unwrap()
             }
-            // Filled by the engine (a formula field from version 8 is computed).
-            FieldType::Signature | FieldType::Initials | FieldType::Date | FieldType::Formula => {
-                continue
-            }
+            // Filled by the engine (a formula field from version 8 is computed); an attachment
+            // field (version 13) takes files, not a value: the corpus ones are optional.
+            FieldType::Signature
+            | FieldType::Initials
+            | FieldType::Date
+            | FieldType::Formula
+            | FieldType::Attachment => continue,
         };
         values.push((f.id.clone(), value));
     }

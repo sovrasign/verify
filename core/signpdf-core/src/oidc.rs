@@ -628,6 +628,45 @@ struct IdTokenClaims {
     /// [`ACR_EMAIL_OTP`]). Only a string `acr` is read; any other form counts as none.
     #[serde(default, deserialize_with = "string_or_none")]
     acr: Option<String>,
+    /// RFC 8693 `act` (actor): the party acting for the subject, such as the app a service
+    /// prepared a document through. Read by [`actor_of`]: any other form refuses the token.
+    #[serde(default)]
+    act: Option<serde_json::Value>,
+}
+
+/// The party acting for an ID token's subject: the RFC 8693 `act` claim's `sub` and, when the
+/// provider gives one, the actor's display `name`. A nested `act` (an earlier actor in a chain)
+/// is not read: the outermost actor is the one acting now.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TokenActor {
+    pub sub: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// The `act` claim as a [`TokenActor`]. A token that names an actor in any other form (not an
+/// object, no non-empty string `sub`, a `name` that is not a string) is refused rather than read
+/// as having no actor: hiding an actor would make a document prepared through an app look
+/// prepared by the person directly.
+fn actor_of(act: Option<serde_json::Value>) -> Result<Option<TokenActor>> {
+    let Some(v) = act else { return Ok(None) };
+    let bad =
+        || oidc_err("token `act` claim is not an RFC 8693 actor (an object with a string `sub`)");
+    let obj = v.as_object().ok_or_else(bad)?;
+    let sub = obj
+        .get("sub")
+        .and_then(|s| s.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(bad)?;
+    let name = match obj.get("name") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(n)) => Some(n.clone()).filter(|n| !n.trim().is_empty()),
+        Some(_) => return Err(bad()),
+    };
+    Ok(Some(TokenActor {
+        sub: sub.to_string(),
+        name,
+    }))
 }
 
 /// A claim that counts only when it is a string.
@@ -666,6 +705,10 @@ pub struct VerifiedIdentity {
     /// The token's `acr` (how the provider authenticated the user), when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acr: Option<String>,
+    /// The token's RFC 8693 actor (`act`): who acted for the subject, when the provider says
+    /// someone did ([`TokenActor`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<TokenActor>,
 }
 
 impl VerifiedIdentity {
@@ -1049,6 +1092,7 @@ pub fn verify_id_token(
         tenant_id: claims.tid,
         name: claims.name,
         acr: claims.acr,
+        actor: actor_of(claims.act)?,
     })
 }
 
@@ -1300,6 +1344,46 @@ mod tests {
 
     fn validation() -> Validation {
         Validation::new(vec![ISS.to_string()], AUD, NOW)
+    }
+
+    #[test]
+    fn an_rfc8693_actor_is_read_and_a_malformed_one_refuses_the_token() {
+        let issuer = TestIssuer::es256();
+        let verify = |extra: serde_json::Value| {
+            verify_id_token(
+                &issuer.mint(base_claims(extra)),
+                &issuer.jwks(),
+                &validation(),
+            )
+        };
+        assert_eq!(verify(serde_json::json!({})).unwrap().actor, None);
+        let id = verify(serde_json::json!({
+            "act": { "sub": "client-42", "name": "Claude", "act": { "sub": "earlier" } }
+        }))
+        .unwrap();
+        assert_eq!(
+            id.actor,
+            Some(TokenActor {
+                sub: "client-42".into(),
+                name: Some("Claude".into())
+            })
+        );
+        let no_name = verify(serde_json::json!({ "act": { "sub": "client-42" } })).unwrap();
+        assert_eq!(no_name.actor.unwrap().name, None);
+        for bad in [
+            serde_json::json!({ "act": "client-42" }),
+            serde_json::json!({ "act": {} }),
+            serde_json::json!({ "act": { "sub": "" } }),
+            serde_json::json!({ "act": { "sub": 42 } }),
+            serde_json::json!({ "act": { "sub": "client-42", "name": 7 } }),
+        ] {
+            assert!(verify(bad.clone()).is_err(), "{bad} must refuse the token");
+        }
+        // `"act": null` names no actor.
+        assert_eq!(
+            verify(serde_json::json!({ "act": null })).unwrap().actor,
+            None
+        );
     }
 
     #[test]
@@ -1723,6 +1807,7 @@ mod tests {
             tenant_id: None,
             name: None,
             acr: None,
+            actor: None,
         };
         let policy = IdentityPolicy {
             allowed_issuers: vec![ISS.into()],
@@ -1756,6 +1841,7 @@ mod tests {
             tenant_id: None,
             name: None,
             acr: None,
+            actor: None,
         };
         assert!(wrong.satisfies(&policy).is_err());
 
@@ -1787,6 +1873,7 @@ mod tests {
             tenant_id: None,
             name: None,
             acr: None,
+            actor: None,
         };
         // Right domain, but the level is too low: a consumer account is L2.
         assert!(consumer.satisfies(&policy).is_ok());

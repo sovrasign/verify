@@ -147,6 +147,73 @@ fn a_token_issued_to_another_application_does_not_prepare_as_its_user() {
     );
 }
 
+/// A preparer token naming an RFC 8693 actor (`act`: a hosted service prepared the document for
+/// its member through an app) verifies as that member, and every verifier is told the app: the
+/// report's `idp_actor` and the certificate. Without `act`, no actor is reported; a malformed
+/// one refuses the token.
+#[test]
+fn a_preparer_acting_through_an_app_is_reported_with_the_app() {
+    let pdf = container::make_sample_pdf("Offer");
+    let prepared_with = |act: Option<serde_json::Value>| {
+        let key = KeyPair::generate();
+        let now = now_unix();
+        let mut claims = json!({
+            "iss": ISSUER, "sub": "acct-subject-1", "aud": AUDIENCE,
+            "iat": now - 5, "exp": now + 3600,
+            "email": "alice@example.com", "email_verified": true,
+            "acr": "urn:signpdf:acr:account", "amr": ["oauth"],
+            "nonce": compute_nonce(&key.public_sec1(), &sha256_hex(&pdf)),
+        });
+        if let Some(a) = act {
+            claims["act"] = a;
+        }
+        let request = PrepareRequest {
+            title: "Offer".into(),
+            signers: vec![spec("s1", "Bob", "bob@example.com", 1)],
+            fields: vec![],
+            policy: Policy {
+                signing_order: SigningOrder::Sequential,
+                allowed_signature_types: vec!["PAdES".into()],
+                expiry: None,
+                ..Default::default()
+            },
+            id_token: shared_es256().mint(claims),
+            idp_jwk: jwk_json(),
+            audience: AUDIENCE.into(),
+            allowed_issuers: vec![ISSUER.into()],
+            service_link: None,
+            documents: Vec::new(),
+            verify_at: None,
+            stamp: None,
+        };
+        prepare(&pdf, &request, &key)
+    };
+    let prepared = prepared_with(Some(json!({ "sub": "client-42", "name": "Claude" }))).unwrap();
+    let report = verify(&prepared, &trust()).unwrap();
+    let p = report.preparer.as_ref().unwrap();
+    assert!(p.valid, "{}", p.detail);
+    assert_eq!(p.idp_email, "alice@example.com");
+    let actor = p.idp_actor.as_ref().expect("the app is reported");
+    assert_eq!(actor.sub, "client-42");
+    assert_eq!(actor.name.as_deref(), Some("Claude"));
+    let as_json = serde_json::to_value(&report).unwrap();
+    assert_eq!(as_json["preparer"]["idp_actor"]["name"], "Claude");
+    let certificate = signpdf_core::completion_certificate(&prepared, &trust()).unwrap();
+    let line = b"Through: Claude - app id client-42";
+    assert!(
+        certificate.windows(line.len()).any(|w| w == line),
+        "the certificate names the app"
+    );
+
+    let plain = verify(&prepared_with(None).unwrap(), &trust()).unwrap();
+    let p = plain.preparer.unwrap();
+    assert!(p.valid, "{}", p.detail);
+    assert!(p.idp_actor.is_none());
+    assert!(serde_json::to_value(&p).unwrap().get("idp_actor").is_none());
+
+    assert!(prepared_with(Some(json!("client-42"))).is_err());
+}
+
 /// The `name` claim is a profile name the account holder chooses. It must not appear where a
 /// reader looks for who signed: the signature box, the stamps, the audit log.
 #[test]

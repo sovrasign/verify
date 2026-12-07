@@ -1,0 +1,282 @@
+//! Attachment fields (envelope schema version 13): the signer's files are embedded in their own
+//! revision, the field's value lists each file's name, type, size and SHA-256, and the verifier
+//! requires exactly those files in the revision (`src/attachments.rs`, `spec/envelope-format.md`).
+
+mod common;
+
+use common::*;
+use signpdf_core::attachments::{parse_value, AttachmentUpload};
+use signpdf_core::pades::{self, EmbeddedFile};
+use signpdf_core::workflow::testing::sign_redrawn;
+use signpdf_core::{
+    container, prepare, read_envelope, sign, verify, FieldType, SigningOrder, VerificationReport,
+};
+
+/// A document for one signer with a signature field, a required attachment field `docs` and an
+/// optional one `extra`.
+fn prepared() -> Vec<u8> {
+    let pdf = container::make_sample_pdf("Send us your documents");
+    let mut extra = field("extra", "s1", FieldType::Attachment, 0, 320.0);
+    extra.required = false;
+    let (pk, req) = prepare_request(
+        &pdf,
+        vec![spec("s1", "Ada Lovelace", "ada@example.com", 1)],
+        vec![
+            sig_field("sig", "s1", 0),
+            field("docs", "s1", FieldType::Attachment, 0, 260.0),
+            extra,
+        ],
+        SigningOrder::Sequential,
+    );
+    prepare(&pdf, &req, &pk).unwrap()
+}
+
+fn upload(field_id: &str, name: &str, media_type: &str, data: &[u8]) -> AttachmentUpload {
+    AttachmentUpload {
+        field_id: field_id.into(),
+        name: name.into(),
+        media_type: media_type.into(),
+        data: data.to_vec(),
+    }
+}
+
+fn two_files() -> Vec<AttachmentUpload> {
+    vec![
+        upload(
+            "docs",
+            "passport.pdf",
+            "application/pdf",
+            b"%PDF-1.7 passport",
+        ),
+        upload(
+            "docs",
+            "Relevé de compte.png",
+            "image/png",
+            &[0x89, b'P', b'N', b'G', 1, 2, 3],
+        ),
+    ]
+}
+
+fn has_code(report: &VerificationReport, code: &str) -> bool {
+    report.findings.iter().any(|f| f.code.as_str() == code)
+}
+
+#[test]
+fn a_prepared_envelope_is_of_version_13() {
+    let env = read_envelope(&prepared()).unwrap();
+    assert_eq!(env.schema_version, 13);
+    assert_eq!(signpdf_core::SCHEMA_VERSION, 13);
+}
+
+#[test]
+fn attached_files_are_embedded_listed_and_verified() {
+    let prepared = prepared();
+    let (k, mut r) = signer_request("ada@example.com", &prepared, "");
+    r.attachments = two_files();
+    let signed = sign(&prepared, &k, &r).unwrap();
+
+    let env = read_envelope(&signed).unwrap();
+    let docs = env.fields.iter().find(|f| f.id == "docs").unwrap();
+    let listed = parse_value(docs.value.as_deref().unwrap()).unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[1].name, "Relevé de compte.png");
+    assert_eq!(listed[1].media_type, "image/png");
+    assert_eq!(listed[1].size, 7);
+    // An optional field without files keeps no value.
+    assert_eq!(
+        env.fields.iter().find(|f| f.id == "extra").unwrap().value,
+        None
+    );
+    // The files are in the signed bytes, under the engine's names.
+    assert_eq!(
+        pades::read_attachment(&signed, "signpdf-attachment-docs-1").unwrap(),
+        b"%PDF-1.7 passport"
+    );
+
+    let report = verify(&signed, &trust()).unwrap();
+    assert!(report.valid, "{:?}", report.messages);
+    let files = &report
+        .signatures
+        .iter()
+        .find(|s| s.signer_id == "s1")
+        .unwrap()
+        .attachments;
+    assert_eq!(files.len(), 2);
+    assert!(files.iter().all(|f| f.embedded && f.field_id == "docs"));
+    assert_eq!(files[0].sha256, listed[0].sha256);
+}
+
+#[test]
+fn a_required_attachment_field_needs_a_file() {
+    let prepared = prepared();
+    let (k, r) = signer_request("ada@example.com", &prepared, "");
+    let err = sign(&prepared, &k, &r).unwrap_err().to_string();
+    assert!(err.contains("required field docs"), "{err}");
+}
+
+#[test]
+fn wrong_uploads_are_refused_at_signing() {
+    let prepared = prepared();
+    let refused = |attachments: Vec<AttachmentUpload>, values: Vec<(String, String)>| {
+        let (k, mut r) = signer_request("ada@example.com", &prepared, "");
+        r.attachments = attachments;
+        r.field_values = values;
+        sign(&prepared, &k, &r).unwrap_err().to_string()
+    };
+    let ok = || two_files();
+    // A value typed into an attachment field.
+    let e = refused(ok(), vec![("docs".into(), "a.pdf".into())]);
+    assert!(e.contains("takes files"), "{e}");
+    // A file for a field that is not an attachment field, or an unknown one.
+    let e = refused(
+        vec![upload("sig", "a.pdf", "application/pdf", b"x")],
+        vec![],
+    );
+    assert!(e.contains("not an attachment field"), "{e}");
+    let e = refused(
+        vec![upload("nope", "a.pdf", "application/pdf", b"x")],
+        vec![],
+    );
+    assert!(e.contains("unknown field"), "{e}");
+    // Malformed entries.
+    for (name, media_type, data) in [
+        ("../a.pdf", "application/pdf", &b"x"[..]),
+        ("", "application/pdf", &b"x"[..]),
+        ("a.pdf", "PDF", &b"x"[..]),
+        ("a.pdf", "application/pdf", &b""[..]),
+    ] {
+        let e = refused(vec![upload("docs", name, media_type, data)], vec![]);
+        assert!(e.contains("field docs"), "{name} {media_type}: {e}");
+    }
+    let many = vec![upload("docs", "a.pdf", "application/pdf", b"x"); 11];
+    let e = refused(many, vec![]);
+    assert!(e.contains("at most 10 files"), "{e}");
+}
+
+#[test]
+fn a_file_named_like_the_envelope_is_only_a_file() {
+    let prepared = prepared();
+    let (k, mut r) = signer_request("ada@example.com", &prepared, "");
+    r.attachments = vec![upload(
+        "docs",
+        "signpdf-envelope.json",
+        "application/json",
+        b"{\"schema_version\": 99}",
+    )];
+    let signed = sign(&prepared, &k, &r).unwrap();
+    assert_eq!(read_envelope(&signed).unwrap().schema_version, 13);
+    let report = verify(&signed, &trust()).unwrap();
+    assert!(report.valid, "{:?}", report.messages);
+}
+
+/// `prepared` signed by Ada with `two_files`, the signing options changed by `redraw`: a
+/// modified signing client.
+fn signed_redrawn(
+    redraw: &dyn Fn(&mut signpdf_core::pades::SignOptions<'_>),
+) -> VerificationReport {
+    let prepared = prepared();
+    let (k, mut r) = signer_request("ada@example.com", &prepared, "");
+    r.attachments = two_files();
+    let signed = sign_redrawn(&prepared, &k, &r, redraw).unwrap();
+    verify(&signed, &trust()).unwrap()
+}
+
+#[test]
+fn a_changed_file_is_found() {
+    let report = signed_redrawn(&|o| o.files[0].data = b"%PDF-1.7 forged".to_vec());
+    assert!(!report.valid);
+    assert!(
+        has_code(&report, "attachment_mismatch"),
+        "{:?}",
+        report.findings
+    );
+    let files = &report
+        .signatures
+        .iter()
+        .find(|s| s.signer_id == "s1")
+        .unwrap()
+        .attachments;
+    assert!(!files[0].embedded && files[1].embedded);
+}
+
+#[test]
+fn a_changed_type_is_found() {
+    let report = signed_redrawn(&|o| o.files[1].mime = "image/jpeg".into());
+    assert!(!report.valid);
+    assert!(
+        has_code(&report, "attachment_mismatch"),
+        "{:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn a_missing_file_is_found() {
+    let report = signed_redrawn(&|o| {
+        o.files.pop();
+    });
+    assert!(!report.valid);
+    assert!(
+        has_code(&report, "attachment_mismatch"),
+        "{:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn an_extra_file_is_found() {
+    let extra = EmbeddedFile {
+        name: "invoice.pdf".into(),
+        data: b"%PDF-1.7 something else".to_vec(),
+        mime: "application/pdf".into(),
+        relationship: "Supplement".into(),
+        description: "".into(),
+    };
+    let report = signed_redrawn(&|o| o.files.push(extra.clone()));
+    assert!(!report.valid);
+    assert!(
+        has_code(&report, "unexpected_attachment"),
+        "{:?}",
+        report.findings
+    );
+    // A second envelope is an extra file too.
+    let report = signed_redrawn(&|o| {
+        // The same envelope again, so that it still reads: only the copy is in question.
+        let second = o.embed.clone().unwrap();
+        o.files.push(second);
+    });
+    assert!(!report.valid);
+    assert!(
+        has_code(&report, "unexpected_attachment"),
+        "{:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn a_signer_without_attachment_fields_embeds_nothing_else() {
+    let pdf = container::make_sample_pdf("No attachments here");
+    let (pk, req) = prepare_request(
+        &pdf,
+        vec![spec("s1", "Ada Lovelace", "ada@example.com", 1)],
+        vec![sig_field("sig", "s1", 0)],
+        SigningOrder::Sequential,
+    );
+    let prepared = prepare(&pdf, &req, &pk).unwrap();
+    let (k, r) = signer_request("ada@example.com", &prepared, "");
+    let extra = EmbeddedFile {
+        name: "signpdf-attachment-sig-1".into(),
+        data: b"hidden".to_vec(),
+        mime: "text/plain".into(),
+        relationship: "Supplement".into(),
+        description: "".into(),
+    };
+    let signed = sign_redrawn(&prepared, &k, &r, &|o| o.files.push(extra.clone())).unwrap();
+    let report = verify(&signed, &trust()).unwrap();
+    assert!(!report.valid);
+    assert!(
+        has_code(&report, "unexpected_attachment"),
+        "{:?}",
+        report.findings
+    );
+}

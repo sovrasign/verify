@@ -17,19 +17,23 @@
 // Ten languages: the words come from l10n/verify_<lang>.arb (i18n.js), the page's own
 // text from its data-l10n attributes; the visitor picks the language in the header.
 import {
+  auditView,
   countPdfSignatures,
   documentsView,
   documentTimeLine,
   errorVerdict,
-  fmtTime,
+  factsView,
   isDevTrust,
   providerName,
   revisionCard,
-  senderLine,
   revisionView,
+  revisions,
+  signerRows,
   stampView,
-  statusLine,
+  statusTag,
   sealVerdict,
+  tabView,
+  badgedIcon,
   verdict,
 } from "./words.js";
 import { checkSealWithList, findSeal } from "./seal.js";
@@ -383,12 +387,35 @@ function el(tag, text, cls) {
   return e;
 }
 
-function showVerdict(v) {
+/** The tab's icon as the page came (the plain S, build.mjs `<!--icon-->`) and its title. */
+const tabIcon = document.querySelector('link[rel="icon"]');
+const plainIcon = tabIcon?.getAttribute("href") || "";
+const plainTitle = document.title;
+
+/**
+ * The tab follows the answer (bf-verifier-tab-icon): its title, and a badge on the S when the
+ * answer is about the document (`aboutDocument`); `v` null: back to the plain S and title.
+ */
+function setTab(v, { aboutDocument = false } = {}) {
+  const view = v ? tabView(v, { aboutDocument }) : { title: plainTitle, badge: null };
+  document.title = view.title;
+  if (tabIcon && plainIcon) tabIcon.setAttribute("href", badgedIcon(plainIcon, view.badge));
+}
+
+/**
+ * The verdict: the seal (a check, a cross, or an "i" for a file that is neither), the verdict word
+ * and the line that explains it. `explain: false` drops the line where the facts below say it all.
+ * `aboutDocument`: the answer is about the document (a report or a seal), so the tab gets its badge.
+ */
+function showVerdict(v, { explain = true, aboutDocument = false } = {}) {
+  setTab(v, { aboutDocument });
   $("result").hidden = false;
+  showFileBar();
   const box = $("verdict");
   box.className = `verdict ${v.kind}`;
   $("verdict-title").textContent = v.title;
-  $("verdict-line").textContent = v.line;
+  $("verdict-line").textContent = explain ? v.line : "";
+  $("verdict-line").hidden = !explain;
   // Where else to check a file (another service's PDF signatures; words.js OTHER_VERIFIERS).
   const links = $("verdict-links");
   links.replaceChildren();
@@ -403,133 +430,206 @@ function showVerdict(v) {
   links.hidden = !(v.links || []).length;
 }
 
-let detailsCount = 0; // ids for each card's "Details" button and the lines it shows
+/** Once a file is checked, its name in one bar takes the drop zone's place. */
+function showFileBar() {
+  $("file-name").textContent = currentName || t("drop_picked");
+  $("filebar").hidden = false;
+  $("pick").hidden = true;
+  // The page's heading stays for screen readers; its lead gives way to the result.
+  document.querySelector(".intro").classList.add("checked");
+}
+
+const SVG = "http://www.w3.org/2000/svg";
+
+/** A fact's mark: the Design System's icons (1.75 stroke, one amber detail), built node by node. */
+const MARKS = {
+  ok: [["M12 3 a9 9 0 1 0 .01 0 Z"], ["M8.4 12.2 L11 14.8 L15.8 9.8", "accent"]],
+  warn: [["M10.3 4.4 a2 2 0 0 1 3.4 0 l7.4 12.8 a2 2 0 0 1-1.7 3 H4.6 a2 2 0 0 1-1.7-3 Z"], ["M12 9.4 V13.6", "accent"], ["M13.2 16.6 a1.2 1.2 0 1 1 -2.4 0 a1.2 1.2 0 1 1 2.4 0 Z", "dot"]],
+  bad: [["M12 3 a9 9 0 1 0 .01 0 Z"], ["M9.2 9.2 L14.8 14.8 M14.8 9.2 L9.2 14.8"]],
+  date: [["M3.5 7 a2 2 0 0 1 2-2 h13 a2 2 0 0 1 2 2 v11.5 a2 2 0 0 1-2 2 h-13 a2 2 0 0 1-2-2 Z"], ["M3.5 9.8 H20.5 M8 3 V6.5 M16 3 V6.5"], ["M14.2 13 H16.2 a1 1 0 0 1 1 1 V16 a1 1 0 0 1 -1 1 H14.2 a1 1 0 0 1 -1 -1 V14 a1 1 0 0 1 1 -1 Z", "dot"]],
+  info: [["M12 3 a9 9 0 1 0 .01 0 Z"], ["M12 11 V16.5"], ["M13.25 7.8 a1.25 1.25 0 1 1 -2.5 0 a1.25 1.25 0 1 1 2.5 0 Z", "dot"]],
+  help: [["M12 3 a9 9 0 1 0 .01 0 Z"], ["M9.6 9.4 a2.5 2.5 0 1 1 3.5 2.3 c-.6.3-1.1.9-1.1 1.6 v.6"], ["M13.2 16.9 a1.2 1.2 0 1 1 -2.4 0 a1.2 1.2 0 1 1 2.4 0 Z", "dot"]],
+};
+
+function mark(kind) {
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.setAttribute("class", "mark");
+  for (const [d, how] of MARKS[kind] || MARKS.info) {
+    const path = document.createElementNS(SVG, "path");
+    path.setAttribute("d", d);
+    path.setAttribute("fill", how === "dot" ? "#e9a23b" : "none");
+    if (how !== "dot") {
+      path.setAttribute("stroke", how === "accent" ? "#e9a23b" : "currentColor");
+      path.setAttribute("stroke-width", how === "accent" ? "2" : "1.75");
+      path.setAttribute("stroke-linecap", "round");
+      path.setAttribute("stroke-linejoin", "round");
+    }
+    svg.append(path);
+  }
+  return svg;
+}
+
+function renderFacts(report) {
+  const ul = $("facts");
+  ul.replaceChildren();
+  for (const f of factsView(report)) {
+    const li = el("li", undefined, `fact ${f.kind}`);
+    li.append(el("span", f.label, "fact-label"));
+    const value = el("span", undefined, "fact-value");
+    value.append(mark(f.kind), el("span", f.value));
+    li.append(value);
+    if (f.sub) li.append(el("span", f.sub, "fact-sub"));
+    ul.append(li);
+  }
+}
 
 /**
- * One signer's or the sender's card: the summary line and any warning
- * always show; the evidence lines sit behind a "Details" button (aria-expanded, closed by default,
- * open in print: verify.css). A button rather than <details>, so print can open it in every browser.
+ * One row of the signers table: the name (when the address under it is verified) and the address,
+ * what they did, how they authenticated, the result. A warning is never hidden: it shows in the row.
  */
-function renderRevision(s, report) {
-  const v = revisionView(s, report, trust);
-  const card = revisionCard(v);
-  const li = el("li");
-  const who = el("div", undefined, "who");
-  who.append(el("span", v.role, "role"));
-  const label = v.who;
-  who.append(el("strong", label));
-  for (const t of v.tags) who.append(el("span", t.text, `tag ${t.kind}`));
-  if (v.method) who.append(el("span", v.method, "method"));
-  li.append(who);
-  if (v.label) li.append(el("p", v.label, "line small muted"));
-  for (const line of card.alerts) li.append(el("p", line, "why"));
-  if (card.details.length) {
-    const id = `details-${++detailsCount}`;
-    const toggle = el("button", undefined, "secondary details-toggle");
-    toggle.type = "button";
-    toggle.setAttribute("aria-expanded", "false");
-    toggle.setAttribute("aria-controls", id);
-    toggle.append(el("span", t("details")));
-    toggle.setAttribute("aria-label", t("details_for", { name: label }));
-    const body = el("div", undefined, "details-body");
-    body.id = id;
-    for (const d of card.details) body.append(el("p", d.text, d.muted ? "line small muted" : "line small"));
-    toggle.addEventListener("click", () => {
-      const open = toggle.getAttribute("aria-expanded") !== "true";
-      toggle.setAttribute("aria-expanded", String(open));
-      body.classList.toggle("open", open);
-    });
-    li.append(toggle, body);
+function renderSignerRow(r) {
+  const tr = el("tr");
+  const who = el("td", undefined, "who");
+  if (r.name) {
+    who.append(el("strong", r.name), el("span", r.who, "addr"));
+  } else {
+    who.append(el("strong", r.who));
   }
-  return li;
+  tr.append(who);
+  tr.append(el("td", r.did, "did"));
+  const how = el("td", r.method || "—", "how");
+  for (const line of r.alerts) how.append(el("p", line, "why"));
+  tr.append(how);
+  const res = el("td", undefined, "result");
+  const tag = statusTag(r.status);
+  res.append(el("span", tag.text, `tag ${tag.kind}`));
+  tr.append(res);
+  return tr;
+}
+
+/** The technical details of each signature: who, the evidence, the clock, and the rest. */
+function renderTechSignatures(report) {
+  const box = $("tech-signatures");
+  box.replaceChildren();
+  const all = revisions(report);
+  if (!all.length) return;
+  box.append(el("h3", t("tech_signatures")));
+  for (const s of all) {
+    const v = revisionView(s, report, trust);
+    const card = revisionCard(v);
+    const div = el("div", undefined, "sig");
+    const head = el("p", undefined, "sig-head");
+    head.append(el("span", v.role, "muted"), document.createTextNode(" "), el("strong", v.who));
+    for (const tag of v.tags) head.append(document.createTextNode(" "), el("span", tag.text, `tag ${tag.kind}`));
+    div.append(head);
+    if (v.through) div.append(el("p", v.through, "line small"));
+    if (v.label) div.append(el("p", v.label, "line small muted"));
+    for (const line of card.alerts) div.append(el("p", line, "why"));
+    for (const d of card.details) div.append(el("p", d.text, d.muted ? "line small muted" : "line small"));
+    box.append(div);
+  }
 }
 
 function renderTimestamps(report) {
   const box = $("timestamps");
   box.replaceChildren();
   const stamps = report.document_timestamps || [];
-  if (!stamps.length) return;
-  const card = el("div", undefined, "card");
-  card.append(el("h2", t("stamps_title", { n: stamps.length })));
-  const ol = el("ol", undefined, "revisions");
+  const time = documentTimeLine(report);
+  if (!stamps.length && !time) return;
+  box.append(el("h3", stamps.length ? t("stamps_title", { n: stamps.length }) : t("tech_trusted_time")));
+  if (time) box.append(el("p", time, "line small"));
   for (const d of stamps) {
     const v = stampView(d);
-    const li = el("li");
-    const who = el("div", undefined, "who");
-    who.append(el("strong", v.line));
-    who.append(el("span", t(v.valid ? "tag_valid" : "tag_not_valid"), `tag ${v.valid ? "ok" : "bad"}`));
-    li.append(who);
-    li.append(el("p", v.trust, "line small muted"));
-    if (v.detail) li.append(el("p", v.detail, "why"));
-    ol.append(li);
+    const p = el("p", undefined, "line small");
+    p.append(el("span", v.line), document.createTextNode(" "));
+    p.append(el("span", t(v.valid ? "tag_valid" : "tag_not_valid"), `tag ${v.valid ? "ok" : "bad"}`));
+    box.append(p);
+    box.append(el("p", v.trust, "line small muted"));
+    if (v.detail) box.append(el("p", v.detail, "why"));
   }
-  card.append(ol);
-  box.append(card);
 }
 
-function renderList(box, title, items, cls) {
-  if (!items.length) return;
-  const card = el("div", undefined, "card");
-  card.append(el("h2", title));
-  const ul = el("ul", undefined, cls);
-  for (const m of items) ul.append(el("li", m));
-  card.append(ul);
-  box.append(card);
+/** The engine's own words for what failed: folded, as they are technical; warnings stay open. */
+function renderProblems(report) {
+  const box = $("problems");
+  box.replaceChildren();
+  const failed = report.messages || [];
+  if (failed.length) {
+    const d = el("details", undefined, "card");
+    const summary = el("summary", t("problems_technical"));
+    summary.append(document.createTextNode(" "), el("span", String(failed.length), "tag bad"));
+    d.append(summary);
+    const ul = el("ul", undefined, "problems");
+    for (const m of failed) ul.append(el("li", m));
+    d.append(ul);
+    box.append(d);
+  }
+  const warnings = report.warnings || [];
+  if (warnings.length) {
+    const card = el("div", undefined, "card");
+    card.append(el("h2", t("problems_warnings")));
+    const ul = el("ul", undefined, "warnings");
+    for (const m of warnings) ul.append(el("li", m));
+    card.append(ul);
+    box.append(card);
+  }
+}
+
+/** Clears what one file showed, before the next result is laid out. */
+function clearResult() {
+  for (const id of ["facts", "summary", "revisions", "timestamps", "problems", "audit", "tech", "tech-documents", "tech-signatures"]) $(id).replaceChildren();
+  $("signers-card").hidden = true;
+  $("activity").hidden = true;
+  $("tech-report").hidden = true;
+  $("raw-box").hidden = true;
+  $("certificate").hidden = true;
+  $("raw").textContent = "";
 }
 
 function renderReport(report) {
-  showVerdict(verdict(report));
+  clearResult();
+  const v = verdict(report);
+  // Valid, or changed after signing: the facts say why; every other verdict keeps its line.
+  showVerdict(v, { explain: !(v.kind === "ok" || (v.kind === "bad" && !report.integrity_ok)), aboutDocument: true });
   const env = report.envelope || {};
   $("doc-title").textContent = env.title || currentName || t("doc_untitled");
-  const summary = $("summary");
-  summary.replaceChildren();
-  summary.append(el("div", statusLine(report)));
-  const sent = senderLine(report);
-  if (sent) summary.append(el("div", sent, "muted"));
-  // An envelope of several documents, signed together as this one PDF.
-  const docs = documentsView(report);
-  if (docs.length) {
-    summary.append(el("div", t("docs_together", { n: docs.length })));
-    const ol = el("ol", undefined, "documents");
-    for (const d of docs) {
-      const li = el("li", d.line);
-      const sha = el("div", `${t("doc_sha")} `, "muted");
-      sha.append(el("code", d.sha256));
-      li.append(sha);
-      ol.append(li);
-    }
-    summary.append(ol);
-  }
-  const time = documentTimeLine(report);
-  if (time) summary.append(el("div", time));
+  renderFacts(report);
   // The preparer's link back to the service that sent it (never part of the verdict).
   if (report.service_link) {
     const link = new URL(report.service_link);
-    const open = el("div", `${t("open_in_service")} `, "muted");
+    const open = el("p", `${t("open_in_service")} `, "muted");
     const a = el("a", link.host);
     a.href = link.href;
     a.target = "_blank";
     a.rel = "noopener noreferrer";
     open.append(a);
-    summary.append(open);
+    $("summary").append(open);
   }
 
+  const rows = signerRows(report, trust);
   const revs = $("revisions");
-  revs.replaceChildren();
-  for (const s of [report.preparer, ...(report.signatures || [])].filter(Boolean)) revs.append(renderRevision(s, report));
-  renderTimestamps(report);
+  for (const r of rows) revs.append(renderSignerRow(r));
+  $("signers-card").hidden = !rows.length;
 
-  const problems = $("problems");
-  problems.replaceChildren();
-  renderList(problems, t("problems_failed"), report.messages || [], "problems");
-  renderList(problems, t("problems_warnings"), report.warnings || [], "warnings");
+  renderProblems(report);
 
   const audit = $("audit");
-  audit.replaceChildren();
-  for (const e of env.audit_log || []) audit.append(el("li", `${fmtTime(e.at, { seconds: true })} · ${e.action} · ${e.actor_name} — ${e.details}`));
+  for (const e of env.audit_log || []) {
+    const a = auditView(e);
+    const li = el("li");
+    li.append(el("span", a.time, "time"));
+    const what = el("span", undefined, "what");
+    what.append(el("strong", a.what), document.createTextNode(a.who ? ` · ${a.who}` : ""));
+    if (a.detail) what.append(el("span", a.detail, "detail"));
+    li.append(what);
+    audit.append(li);
+  }
+  $("activity").hidden = !(env.audit_log || []).length;
 
   const tech = $("tech");
-  tech.replaceChildren();
   const row = (k, v) => {
     if (!v && v !== 0) return;
     tech.append(el("dt", k));
@@ -542,17 +642,34 @@ function renderReport(report) {
   row(t("tech_size"), t("tech_bytes", { n: report.original_len }));
   row(t("tech_pades"), report.pades_level);
   row(t("tech_policy"), report.algorithm_policy?.version);
+  // An envelope of several documents, signed together as this one PDF.
+  const docs = documentsView(report);
+  if (docs.length) {
+    const box = $("tech-documents");
+    box.append(el("p", t("docs_together", { n: docs.length }), "line small"));
+    const ol = el("ol", undefined, "documents");
+    for (const d of docs) {
+      const li = el("li", d.line);
+      const sha = el("div", `${t("doc_sha")} `, "muted");
+      sha.append(el("code", d.sha256));
+      li.append(sha);
+      ol.append(li);
+    }
+    box.append(ol);
+  }
+  renderTimestamps(report);
+  renderTechSignatures(report);
   $("tech-report").hidden = false;
   $("raw").textContent = JSON.stringify(report, null, 2);
-  $("certificate").hidden = false;
+  $("raw-box").hidden = false;
+  // A certificate of completion for a document that checks out; never for a changed copy.
+  $("certificate").hidden = v.kind === "bad";
 }
 
 function renderError(error) {
+  clearResult();
   showVerdict(errorVerdict(error, { pdfSignatures: countPdfSignatures(currentPdf) }));
   $("doc-title").textContent = currentName || "";
-  for (const id of ["summary", "revisions", "timestamps", "problems", "audit", "tech"]) $(id).replaceChildren();
-  $("certificate").hidden = true;
-  $("raw").textContent = "";
 }
 
 // --- actions ----------------------------------------------------------------------------------
@@ -569,18 +686,18 @@ async function runSealCheck() {
     return resp.ok ? resp.json() : { keys: [] };
   };
   const result = await checkSealWithList(currentPdf, signedStatus?.list, fetchKeys);
-  showVerdict(sealVerdict(result));
+  clearResult();
+  showVerdict(sealVerdict(result), { aboutDocument: true });
   const s = result.statement;
   const deletion = s?.what === "deletion";
   const invoice = s?.what === "invoice";
   $("doc-title").textContent =
     currentName || t(deletion ? "doc_title_deletion" : invoice ? "doc_title_invoice" : "doc_title_certificate");
-  for (const id of ["summary", "revisions", "timestamps", "problems", "audit", "tech"]) $(id).replaceChildren();
   if (s?.envelope && !invoice) {
-    $("summary").append(el("div", t(deletion ? "seal_certificate" : "seal_envelope", { id: s.envelope }), "muted"));
+    $("summary").append(el("p", t(deletion ? "seal_certificate" : "seal_envelope", { id: s.envelope }), "muted"));
   }
-  $("certificate").hidden = true;
   $("raw").textContent = s ? JSON.stringify(s, null, 2) : "";
+  $("raw-box").hidden = !s;
 }
 
 async function runVerify({ focus = true } = {}) {
@@ -684,6 +801,21 @@ window.addEventListener("DOMContentLoaded", async () => {
     e.preventDefault();
     drop.classList.remove("over");
     onFile(e.dataTransfer.files[0]);
+  });
+  $("check-another").addEventListener("click", () => {
+    // The plain S again (bf-verifier-tab-icon): the next answer brings its own badge.
+    setTab(null);
+    $("pdf").click();
+  });
+  // Print shows every folded section (the activity, the technical details), then folds them back.
+  let folded = [];
+  window.addEventListener("beforeprint", () => {
+    folded = [...document.querySelectorAll("details:not([open])")];
+    for (const d of folded) d.open = true;
+  });
+  window.addEventListener("afterprint", () => {
+    for (const d of folded) d.open = false;
+    folded = [];
   });
   $("fetch-keys").addEventListener("click", fetchKeys);
   $("load-trust").addEventListener("click", () => $("trust-file").click());

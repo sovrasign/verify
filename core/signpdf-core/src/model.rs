@@ -46,6 +46,10 @@ pub enum FieldType {
     /// the field's sealed `number_format`, and the verifier computes it again
     /// ([`crate::formula`]).
     Formula,
+    /// Files the signer attaches, from envelope schema version 13 ([`crate::attachments`]): the
+    /// value lists each file's name, media type, size and SHA-256, the files are embedded in the
+    /// signer's revision, and the field shows their names.
+    Attachment,
 }
 
 /// A single placed field, optionally filled in by its assigned signer.

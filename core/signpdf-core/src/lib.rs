@@ -40,12 +40,15 @@
 //! The legacy [`container`] append-log remains only for its sample-PDF helper.
 
 pub mod algorithms;
+pub mod attachments;
 pub mod certificate;
+pub mod conditions;
 pub mod container;
 pub mod crypto;
 pub mod currency;
 pub mod dates;
 pub mod decimal;
+pub mod describe;
 pub mod digest;
 pub mod documents;
 pub mod error;
@@ -85,14 +88,20 @@ pub use keystore::{FileKeyStore, Identity, KeyStore};
 
 pub use algorithms::{Algorithm, AlgorithmPolicy, AlgorithmPolicyStatus, AlgorithmRule};
 pub use certificate::{completion_certificate, completion_certificate_named};
+pub use conditions::{
+    check_conditions, Condition, ConditionField, ConditionFieldError, NumberComparison,
+    CODE_LATER_RECIPIENT, CODE_LOOP, CODE_UNKNOWN_FIELD,
+};
 pub use currency::{Currency, PaymentDue, DEFAULT_MAX_PAYMENT_MAJOR_UNITS};
 pub use dates::DateFormat;
 pub use decimal::{Decimal, DecimalError};
+pub use describe::{describe_signatures, SignatureCheck, SignatureDescription, SigningTimeSource};
 pub use digest::DocumentDigests;
 #[cfg(windows)]
 pub use dpapi::DpapiKeyStore;
 pub use formats::{
-    check_length, FieldCheck, Format, FormatError, LengthRule, ValueFormat, ValueFormatKind,
+    check_length, find_card_number, find_card_number_in_json, FieldCheck, Format, FormatError,
+    LengthRule, ValueFormat, ValueFormatKind,
 };
 pub use formula::{
     check_formula_fields, compute_formula_fields, Formula, FormulaError, FormulaFieldError,
@@ -167,9 +176,11 @@ pub use workflow::{
 /// row under it ([`pades::BoxLook::Hero`]), and sizes the document-ID stamp from Helvetica's real
 /// glyph widths ([`pades::StampLook::Measured`]), so a long id no longer runs past its box; v12
 /// lets each signer choose their initials (rule `signer-v1`, [`initials`]): 1 to 3 letters kept
-/// in their own signature record and stamped in their further initials fields.
+/// in their own signature record and stamped in their further initials fields; v13 adds
+/// attachment fields ([`attachments`]): files a signer embeds in their own revision, named with
+/// their size, type and SHA-256 in the field's value.
 /// See [`schema`] for the versions this build reads.
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 13;
 
 /// Register the clock the engine reads on `wasm32-unknown-unknown`, which has none of its own
 /// (`std::time::SystemTime::now` traps there). The browser signer registers the page's

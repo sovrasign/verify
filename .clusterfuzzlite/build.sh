@@ -37,7 +37,7 @@ PY
 for t in $targets; do
   case "$t" in
     envelope_json) dir="$seeds/json" ;;
-    id_token|timestamp) continue ;;
+    id_token|timestamp|formula|pattern|conditions|formats) continue ;;
     *) dir="$seeds/pdf" ;;
   esac
   (cd "$dir" && zip -q -r "$OUT/${t}_seed_corpus.zip" .)

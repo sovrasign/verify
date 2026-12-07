@@ -197,6 +197,154 @@ pub fn check_length(value: &str, min: Option<u32>, max: Option<u32>) -> Result<(
     Ok(())
 }
 
+// ---- card numbers -----------------------------------------------------------------------------
+
+/// Finds the first payment card number in `text`, returning its UTF-8 byte range.
+///
+/// A match has 13 to 19 ASCII digits, optionally split by single spaces or dashes, starts
+/// with a known card-brand prefix and passes the Luhn check. It must not be part of an
+/// alphanumeric token. The returned range includes separators but never contains the number
+/// as a separate value.
+///
+/// It is a guard, so it prefers finding too much: a number next to other digit groups
+/// ("qty 2 4111 1111 1111 1111") is still found, from the group where it starts to the group
+/// where it ends.
+pub fn find_card_number(text: &str) -> Option<std::ops::Range<usize>> {
+    let bytes = text.as_bytes();
+    for (start, character) in text.char_indices() {
+        // A number starts at a digit that does not continue a word or a digit run.
+        if !character.is_ascii_digit()
+            || text[..start]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric)
+        {
+            continue;
+        }
+
+        // Up to 19 digits from here, with the byte offset just after each one.
+        let mut digits = [0; 19];
+        let mut ends = [0; 19];
+        let mut digit_count = 0;
+        let mut cursor = start;
+        while digit_count < digits.len() && cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+            digits[digit_count] = bytes[cursor] - b'0';
+            cursor += 1;
+            ends[digit_count] = cursor;
+            digit_count += 1;
+            if cursor < bytes.len()
+                && matches!(bytes[cursor], b' ' | b'-')
+                && bytes.get(cursor + 1).is_some_and(u8::is_ascii_digit)
+            {
+                cursor += 1;
+            }
+        }
+
+        // The longest candidate that ends where a word could end.
+        for count in (13..=digit_count).rev() {
+            let end = ends[count - 1];
+            let candidate = &digits[..count];
+            if !text[end..]
+                .chars()
+                .next()
+                .is_some_and(char::is_alphanumeric)
+                && known_card_prefix(candidate)
+                && passes_luhn(candidate)
+            {
+                return Some(start..end);
+            }
+        }
+    }
+    None
+}
+
+/// Finds the first JSON string, number or object key containing a payment card number.
+///
+/// Returns an RFC 6901 JSON Pointer, or the containing object's pointer for a matching key,
+/// so the pointer never includes the card number. The root pointer is the empty string.
+/// Objects are visited in stored order, checking each key before its value; arrays in index order.
+pub fn find_card_number_in_json(value: &serde_json::Value) -> Option<String> {
+    fn visit(value: &serde_json::Value, pointer: &str) -> Option<String> {
+        match value {
+            serde_json::Value::String(text) => find_card_number(text).map(|_| pointer.to_owned()),
+            serde_json::Value::Number(number) => {
+                find_card_number(&number.to_string()).map(|_| pointer.to_owned())
+            }
+            serde_json::Value::Array(items) => items
+                .iter()
+                .enumerate()
+                .find_map(|(index, item)| visit(item, &format!("{pointer}/{index}"))),
+            serde_json::Value::Object(entries) => {
+                for (key, item) in entries {
+                    if find_card_number(key).is_some() {
+                        return Some(pointer.to_owned());
+                    }
+                    let escaped = key.replace('~', "~0").replace('/', "~1");
+                    if let Some(found) = visit(item, &format!("{pointer}/{escaped}")) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            serde_json::Value::Bool(_) | serde_json::Value::Null => None,
+        }
+    }
+
+    visit(value, "")
+}
+
+fn known_card_prefix(digits: &[u8]) -> bool {
+    let prefix = |width: usize| {
+        digits
+            .iter()
+            .take(width)
+            .fold(0_u32, |value, digit| value * 10 + u32::from(*digit))
+    };
+    let two = prefix(2);
+    let three = prefix(3);
+    let four = prefix(4);
+    let six = prefix(6);
+
+    digits[0] == 4
+        || (51..=55).contains(&two)
+        || (2221..=2720).contains(&four)
+        || two == 34
+        || two == 37
+        || four == 6011
+        || (622126..=622925).contains(&six)
+        || (644..=649).contains(&three)
+        || two == 65
+        || (300..=305).contains(&three)
+        || two == 36
+        || two == 38
+        || two == 39
+        || (3528..=3589).contains(&four)
+        || two == 62
+}
+
+fn passes_luhn(digits: &[u8]) -> bool {
+    digits
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(index, digit)| {
+            let value = *digit;
+            if index % 2 == 1 {
+                let doubled = value * 2;
+                if doubled > 9 {
+                    doubled - 9
+                } else {
+                    doubled
+                }
+            } else {
+                value
+            }
+        })
+        .sum::<u8>()
+        % 10
+        == 0
+}
+
 // ---- sealed field rules (envelope schema version 8) -------------------------------------------
 
 /// The kinds of [`ValueFormat`], as written in the envelope (`"email"`, `"postal_code"`...).
@@ -1136,5 +1284,166 @@ mod tests {
             Err(FormatError::TooLong)
         );
         assert_eq!(check_length("", None, None), Ok(()));
+    }
+
+    #[test]
+    fn finds_payment_card_numbers_and_returns_only_their_range() {
+        for (number, formatted) in [
+            ("4111111111111111", "4111111111111111"),
+            ("5555555555554444", "5555 5555 5555 4444"),
+            ("2223003122003222", "2223-0031-2200-3222"),
+            ("378282246310005", "3782 822463 10005"),
+            ("6011111111111117", "6011-1111 1111-1117"),
+            ("30569309025904", "3056 9309 025904"),
+            ("3530111333300000", "3530 1113 3330 0000"),
+            ("6200000000000005", "6200-0000-0000-0005"),
+            ("4222222222222", "4222222222222"),
+            ("4000000000000000006", "4000 0000 0000 0000 006"),
+        ] {
+            let text = format!("before {formatted} after");
+            assert_eq!(
+                find_card_number(&text),
+                Some(7..7 + formatted.len()),
+                "published card with {} digits",
+                number.len()
+            );
+        }
+    }
+
+    #[test]
+    fn card_number_search_rejects_false_positives() {
+        for text in [
+            "+44 20 7946 0958",
+            "GB82 WEST 1234 5698 7654 32",
+            "2026-12-03",
+            "order 1234567890123456",
+            "4111111111111112",
+            "400000000002",
+            "40000000000000000002",
+            "x4111111111111111",
+            "4111111111111111x",
+            "é4111111111111111",
+            "4111111111111111٤",
+            "911111111111111111",
+        ] {
+            assert_eq!(find_card_number(text), None);
+        }
+    }
+
+    #[test]
+    fn finds_card_numbers_in_json_values() {
+        for (value, pointer) in [
+            (
+                serde_json::json!({"fields": [null, true, false, {"value": "card: 4111-1111-1111-1111"}]}),
+                "/fields/3/value",
+            ),
+            (serde_json::json!(["safe", "4111111111111111"]), "/1"),
+            (
+                serde_json::json!({"number": 4111111111111111_u64}),
+                "/number",
+            ),
+            (serde_json::json!("4111111111111111"), ""),
+            (serde_json::json!(4111111111111111_u64), ""),
+        ] {
+            assert_eq!(find_card_number_in_json(&value).as_deref(), Some(pointer));
+            assert!(value.pointer(pointer).is_some());
+        }
+    }
+
+    #[test]
+    fn json_card_number_pointers_escape_keys() {
+        let value = serde_json::json!({"a~/b": {"": {"é/~1": "4111111111111111"}}});
+        let pointer = find_card_number_in_json(&value).unwrap();
+        assert_eq!(pointer, "/a~0~1b//é~1~01");
+        assert_eq!(
+            value.pointer(&pointer),
+            Some(&serde_json::json!("4111111111111111"))
+        );
+    }
+
+    #[test]
+    fn json_card_number_keys_return_the_containing_object() {
+        for (value, pointer) in [
+            (serde_json::json!({"4111111111111111": "safe"}), ""),
+            (
+                serde_json::json!({"nested": [{"card 4111 1111 1111 1111": "safe"}]}),
+                "/nested/0",
+            ),
+            (
+                serde_json::json!({"4111111111111111": {"value": "5555555555554444"}}),
+                "",
+            ),
+        ] {
+            let found = find_card_number_in_json(&value).unwrap();
+            assert_eq!(found, pointer);
+            assert!(find_card_number(&found).is_none());
+            assert!(value.pointer(&found).unwrap().is_object());
+        }
+    }
+
+    #[test]
+    fn json_card_number_search_follows_stored_order_depth_first() {
+        let mut entries = serde_json::Map::new();
+        entries.insert(
+            "z".to_owned(),
+            serde_json::json!(["4111111111111111", "5555555555554444"]),
+        );
+        entries.insert(
+            "a".to_owned(),
+            serde_json::json!({"value": "4111111111111111"}),
+        );
+        let first = entries.keys().next().unwrap();
+        let expected = if first == "z" { "/z/0" } else { "/a/value" };
+        assert_eq!(
+            find_card_number_in_json(&serde_json::Value::Object(entries)).as_deref(),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn json_card_number_search_rejects_false_positives() {
+        let value = serde_json::json!({
+            "pm_1NxAbCdEf123456789": "cus_AbCdEf123456789",
+            "base64": "NDExMTExMTExMTExMTExMQ==",
+            "uuid": "550e8400-e29b-41d4-a716-446655440000",
+            "phone": "+44 20 7946 0958",
+            "date": "2026-12-03",
+            "amounts": [1234.56, "1234.56"],
+            "other": [true, false, null, [], {}, ""]
+        });
+        assert_eq!(find_card_number_in_json(&value), None);
+        for value in [
+            serde_json::json!(null),
+            serde_json::json!(true),
+            serde_json::json!(false),
+        ] {
+            assert_eq!(find_card_number_in_json(&value), None);
+        }
+    }
+
+    #[test]
+    fn card_number_search_obeys_separators_and_boundaries() {
+        let text = "é: (4111-1111 1111-1111).";
+        assert_eq!(find_card_number(text), Some(5..24));
+        assert_eq!(
+            &text[find_card_number(text).unwrap()],
+            "4111-1111 1111-1111"
+        );
+
+        assert_eq!(find_card_number("4111  1111 1111 1111"), None);
+        assert_eq!(find_card_number("4111--1111-1111-1111"), None);
+        assert_eq!(
+            find_card_number("4111-1111-1111-1111 and 5555 5555 5555 4444"),
+            Some(0..19)
+        );
+
+        // Next to other digit groups, the number is still found.
+        let text = "qty 2 4111 1111 1111 1111";
+        assert_eq!(
+            &text[find_card_number(text).unwrap()],
+            "4111 1111 1111 1111"
+        );
+        let text = "4111111111111111 5 pages";
+        assert_eq!(&text[find_card_number(text).unwrap()], "4111111111111111");
     }
 }

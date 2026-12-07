@@ -388,6 +388,11 @@ function renderRevision(s) {
   if (s.idp_email) {
     li.append(el("div", t("identity", { email: s.idp_email, provider: I18N.providerName(s.idp_issuer, trust) })));
   }
+  // Someone acted for that person (the token's RFC 8693 `act`): the app, as the provider states
+  // it. The app's name is the name it registered with the provider: text, never markup.
+  if (s.idp_actor) {
+    li.append(el("div", t("identity_actor", { app: s.idp_actor.name || s.idp_actor.sub })));
+  }
   // The evidence the level rests on: the method, who vouched for it and, where trust rests on
   // the provider that ran the check, "via" that provider.
   for (const b of s.basis || []) {

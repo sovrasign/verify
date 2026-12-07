@@ -16,20 +16,24 @@
   <meta name="sovrasign-trust-list" content="/v1/trust/trust.json">
   <meta name="sovrasign-evidence-keys" content="/v1/evidence/jwks">
   <title>Sovrasign Verify</title>
+  <!-- The tab's icon, inline (build.mjs; bf-verifier-tab-icon): the Sovrasign S. After a check,
+       verify.js adds the answer's badge to it, and the title follows the answer. -->
+  <!--icon-->
   <link rel="stylesheet" href="verify.css">
 </head>
 <body>
   <!-- The credit line names no engine; it links to the public repository,
        github.com/sovrasign/verify, once that repository exists. -->
-  <!-- The brand tile (brand/sovrasign/icon/favicon.svg, the app's: build.mjs puts it in place of
-       the tile comment, inline so the page loads nothing else). It links to the Sovrasign home page. -->
+  <!-- The brand wordmark (brand/sovrasign/logo.svg, logo-dark.svg's colours in dark mode: build.mjs
+       puts it in place of the wordmark comment, inline so the page loads nothing else). It links to
+       the Sovrasign home page. -->
   <!-- Header and footer like the site's (web/site/src/lib/layout.mjs, bf-verifier-page-look): links to
        the site's pages on the same host (../site/), which build.mjs allows as the only links out.
        Ten languages: verify.js puts the words of l10n/verify_<lang>.arb into every element
        with data-l10n (data-l10n-touch on phones); the English here is the first paint. -->
   <header class="top">
     <div class="top-inner">
-      <p class="brand"><a class="home" href="../site/"><!--tile--><span>Sovrasign</span></a> <strong>Verify</strong></p>
+      <p class="brand"><a class="home" href="../site/"><!--wordmark--></a> <strong>Verify</strong></p>
       <ul class="top-nav">
         <li><a href="../site/verify-a-document/" data-l10n="nav_how">How checking works</a></li>
         <li><a href="../site/help/" data-l10n="nav_help">Help</a></li>
@@ -49,7 +53,15 @@
     <p class="notice" id="dev-trust" data-l10n="dev_trust" hidden>This trust list includes the test sign-in, which lets
       anyone sign as anyone. Development only: a valid result here proves nothing about a person.</p>
 
-    <section class="card" aria-labelledby="pick-h">
+    <!-- Once a file is checked, the drop zone gives way to one bar: the file's name and a button to
+         check another, so the verdict is the first thing seen. -->
+    <section class="filebar card" id="filebar" hidden>
+      <svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M14 3 H6 a2 2 0 0 0-2 2 v14 a2 2 0 0 0 2 2 h12 a2 2 0 0 0 2-2 V9 Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/><path d="M14 3 v6 h6" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/><path d="M8 13 H16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M8 17 H13" fill="none" stroke="#e9a23b" stroke-width="1.75" stroke-linecap="round"/></svg>
+      <p class="file"><strong id="file-name"></strong> <span class="muted" data-l10n="file_checked">Checked on this device. It was never uploaded.</span></p>
+      <button id="check-another" type="button" class="secondary" data-l10n="check_another">Check another file</button>
+    </section>
+
+    <section class="card" id="pick" aria-labelledby="pick-h">
       <h2 id="pick-h" class="visually-hidden" data-l10n="pick_title">Choose a signed PDF</h2>
       <label class="drop" id="drop">
         <input type="file" id="pdf" accept="application/pdf,.pdf" aria-labelledby="drop-text" aria-describedby="drop-sub">
@@ -60,30 +72,41 @@
     </section>
 
     <section id="result" aria-live="polite" hidden>
+      <!-- The verdict as a certificate: a large seal, the verdict word, the document's name, three
+           facts and, for a document that checks out, the certificate of completion. -->
       <div id="verdict" class="verdict" tabindex="-1">
-        <h2 id="verdict-title"></h2>
+        <svg class="seal seal-ok" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M19.76 12.01 Q19.76 14.21 18.20 15.77 L16.77 17.20 Q15.21 18.76 13.01 18.76 L10.99 18.76 Q8.79 18.76 7.23 17.20 L5.80 15.77 Q4.24 14.21 4.24 12.01 L4.24 9.99 Q4.24 7.79 5.80 6.23 L7.23 4.80 Q8.79 3.24 10.99 3.24 L13.01 3.24 Q15.21 3.24 16.77 4.80 L18.20 6.23 Q19.76 7.79 19.76 9.99 Z" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M5 22 H19" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M8.6 11.2 L11 13.6 L15.6 9" fill="none" stroke="#e9a23b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <svg class="seal seal-bad" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M19.76 12.01 Q19.76 14.21 18.20 15.77 L16.77 17.20 Q15.21 18.76 13.01 18.76 L10.99 18.76 Q8.79 18.76 7.23 17.20 L5.80 15.77 Q4.24 14.21 4.24 12.01 L4.24 9.99 Q4.24 7.79 5.80 6.23 L7.23 4.80 Q8.79 3.24 10.99 3.24 L13.01 3.24 Q15.21 3.24 16.77 4.80 L18.20 6.23 Q19.76 7.79 19.76 9.99 Z" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M5 22 H19" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M9.2 8.2 L14.8 13.8 M14.8 8.2 L9.2 13.8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+        <svg class="seal seal-info" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3 a9 9 0 1 0 .01 0 Z" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M12 11 V16.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M13.25 7.8 a1.25 1.25 0 1 1 -2.5 0 a1.25 1.25 0 1 1 2.5 0 Z" fill="#e9a23b"/></svg>
+        <p id="verdict-title" class="verdict-word"></p>
+        <h2 id="doc-title"></h2>
         <p id="verdict-line"></p>
         <ul id="verdict-links" class="verdict-links" hidden></ul>
-      </div>
-
-      <div class="card" id="summary-card">
-        <h2 id="doc-title"></h2>
+        <ul id="facts" class="facts"></ul>
         <div id="summary"></div>
         <div class="actions">
           <button id="certificate" type="button" data-l10n="certificate_button">Download the certificate of completion</button>
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" id="signers-card">
         <h2 data-l10n="signers_title">Signers</h2>
-        <ol id="revisions" class="revisions"></ol>
+        <table class="signers">
+          <thead><tr>
+            <th scope="col" data-l10n="col_signer">Signer</th>
+            <th scope="col" data-l10n="col_did">Did</th>
+            <th scope="col" data-l10n="col_how">How they authenticated</th>
+            <th scope="col" data-l10n="col_result">Result</th>
+          </tr></thead>
+          <tbody id="revisions"></tbody>
+        </table>
       </div>
 
-      <div id="timestamps"></div>
       <div id="problems"></div>
 
-      <details class="card">
+      <details class="card" id="activity">
         <summary data-l10n="activity_title">Activity recorded in the document</summary>
+        <p class="muted" data-l10n="activity_note">Written into the file by Sovrasign at each step.</p>
         <ol id="audit" class="audit"></ol>
       </details>
     </section>
@@ -91,6 +114,13 @@
     <details class="card" id="technical">
       <summary data-l10n="technical_title">Technical details and trust list</summary>
       <div id="technical-body">
+        <div id="tech-report" hidden>
+          <h3 data-l10n="tech_document">Document</h3>
+          <dl id="tech" class="tech"></dl>
+          <div id="tech-documents"></div>
+          <div id="timestamps"></div>
+          <div id="tech-signatures"></div>
+        </div>
         <h3 data-l10n="providers_title">Trusted sign-in providers</h3>
         <p class="muted"><span data-l10n="providers_text">A signer's identity counts only if the provider key
           that vouched for them is in this trust list.</span> <span id="trust-source"></span></p>
@@ -103,14 +133,10 @@
           <button id="use-published" type="button" class="secondary" data-l10n="use_published" hidden>Use Sovrasign's published list</button>
         </div>
         <p id="trust-status" class="muted" role="status"></p>
-        <div id="tech-report" hidden>
-          <h3 data-l10n="report_title">Report</h3>
-          <dl id="tech" class="tech"></dl>
-          <details>
-            <summary data-l10n="raw_report">Raw report (JSON)</summary>
-            <pre id="raw" tabindex="0" aria-label="Raw report"></pre>
-          </details>
-        </div>
+        <details id="raw-box" hidden>
+          <summary data-l10n="raw_report">Raw report (JSON)</summary>
+          <pre id="raw" tabindex="0" aria-label="Raw report"></pre>
+        </details>
       </div>
     </details>
   </main>
