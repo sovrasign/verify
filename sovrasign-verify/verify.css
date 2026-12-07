@@ -92,11 +92,14 @@ header.top { background: var(--card); border-bottom: 1px solid var(--line); }
 .top-nav { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .top-nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 10px; border-radius: 8px; color: var(--text); font-weight: 600; text-decoration: none; }
 .top-nav a:hover { background: var(--code-bg); color: var(--ink-strong); }
-/* The brand tile links to the Sovrasign home page; its colours are the brand files' (brand/sovrasign/icon). */
-.home { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; color: inherit; text-decoration: none; }
-.home span { font-weight: 700; }
-.home:hover span { text-decoration: underline; }
-.tile { flex: none; border-radius: 6px; }
+/* The brand wordmark links to the Sovrasign home page (bf-web-pages-header-wordmark): build.mjs puts
+   brand/sovrasign/logo.svg inline, and logo-dark.svg beside it for dark mode (one shown per theme).
+   26 px high, 22 on phones, the app bar's size. */
+.home { display: inline-flex; align-items: center; min-height: 44px; margin-inline-end: 6px; color: inherit; text-decoration: none; }
+.wordmark { display: block; flex: none; width: 123px; height: 26px; }
+@media (max-width: 639px) { .wordmark { width: 104px; height: 22px; } }
+.wm-dark { display: none; }
+@media (prefers-color-scheme: dark) { .wm-light { display: none; } .wm-dark { display: block; } }
 
 main { max-width: 860px; margin: 0 auto; padding: 16px; }
 .intro h1 { font-size: 26px; margin: 8px 0 6px; }
@@ -119,44 +122,60 @@ button.secondary, .button.secondary { background: transparent; color: var(--ink)
 button:disabled { opacity: .5; cursor: default; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
 
-.verdict { border-radius: var(--radius-card); padding: 14px 16px; margin-bottom: 14px; border: 1px solid; }
-.verdict h2 { margin: 0 0 4px; font-size: 22px; }
-.verdict p { margin: 0; }
-.verdict.ok { background: var(--ok-bg); border-color: var(--ok); color: var(--text); }
-.verdict.ok h2 { color: var(--ok); }
-.verdict.warn { background: var(--warn-bg); border-color: var(--warn); }
-.verdict.warn h2 { color: var(--warn); }
-.verdict.bad { background: var(--bad-bg); border-color: var(--bad); }
-.verdict.bad h2 { color: var(--bad); }
-.verdict h2::before { margin-inline-end: 8px; }
-.verdict.ok h2::before { content: "✓" / ""; }
-.verdict.warn h2::before { content: "!" / ""; }
-.verdict.bad h2::before { content: "✕" / ""; }
-/* Neutral: a PDF that Sovrasign did not sign is not bad, only not ours (spec 01 Q2). */
-.verdict.info { background: var(--code-bg); border-color: var(--line); }
-.verdict.info h2 { color: var(--ink-strong); }
-/* A drawn information icon (a circle with an "i"), grey, the size of the other marks
-   (bf-verifier-info-icon). Its content is empty, so assistive tech reads only the heading. */
-.verdict.info h2::before {
-  content: ""; display: inline-block; width: .95em; height: .95em; vertical-align: -.14em;
-  background-color: var(--muted);
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' fill='none' stroke='%23000' stroke-width='2.4'/%3E%3Crect x='10.8' y='10' width='2.4' height='8' rx='1.2'/%3E%3Ccircle cx='12' cy='6.9' r='1.5'/%3E%3C/svg%3E") center / contain no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' fill='none' stroke='%23000' stroke-width='2.4'/%3E%3Crect x='10.8' y='10' width='2.4' height='8' rx='1.2'/%3E%3Ccircle cx='12' cy='6.9' r='1.5'/%3E%3C/svg%3E") center / contain no-repeat;
-}
-@media (forced-colors: active) { .verdict.info h2::before { background-color: CanvasText; } }
-.verdict-links { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 10px 0 0; padding: 0; list-style: none; }
+/* The verdict, as a certificate: a large seal, the verdict word, the document's name, three facts. */
+.verdict { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-card); padding: 28px 24px 24px; margin-bottom: 14px; display: flex; flex-direction: column; align-items: center; text-align: center; }
+.verdict .seal { display: none; width: 104px; height: 104px; padding: 16px; border-radius: 50%; margin-bottom: 8px; }
+.verdict.ok .seal-ok { display: block; background: var(--ok-bg); color: var(--ink); }
+.verdict.bad .seal-bad { display: block; background: var(--bad-bg); color: var(--bad); }
+.verdict.warn .seal-info { display: block; background: var(--warn-bg); color: var(--warn); }
+.verdict.info .seal-info { display: block; background: var(--code-bg); color: var(--muted); }
+@media (forced-colors: active) { .verdict .seal { color: CanvasText; } }
+.verdict-word { margin: 0; font-weight: 700; font-size: 15px; letter-spacing: .08em; text-transform: uppercase; }
+.verdict.ok .verdict-word { color: var(--ok); }
+.verdict.warn .verdict-word { color: var(--warn); }
+.verdict.bad .verdict-word { color: var(--bad); }
+.verdict.info .verdict-word { color: var(--ink-strong); }
+.verdict h2 { margin: 2px 0 0; font-size: 26px; line-height: 1.25; overflow-wrap: anywhere; }
+.verdict #verdict-line { margin: 8px 0 0; max-width: 60ch; }
+.verdict #summary { margin-top: 8px; }
+.verdict #summary p { margin: 0; overflow-wrap: anywhere; }
+.verdict .actions { justify-content: center; margin-top: 16px; }
+.facts { list-style: none; margin: 16px 0 0; padding: 0; width: 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; text-align: start; }
+.facts:empty { display: none; }
+.fact { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; background: var(--code-bg); display: flex; flex-direction: column; gap: 2px; }
+.fact-label { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.fact-value { display: flex; gap: 6px; align-items: center; font-weight: 600; }
+.fact-sub { font-size: 13px; color: var(--muted); }
+.fact.ok .fact-value { color: var(--ok); }
+.fact.bad .fact-value { color: var(--bad); }
+.fact.warn .fact-value { color: var(--warn); }
+.mark { flex: none; width: 18px; height: 18px; }
+@media (forced-colors: active) { .mark { color: CanvasText; } }
+.verdict-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 16px; margin: 10px 0 0; padding: 0; list-style: none; }
 .verdict-links a { color: var(--ink-strong); font-weight: 600; }
+
+/* The file that was checked, in one bar where the drop zone was. */
+.filebar { display: flex; align-items: center; gap: 12px; padding: 10px 14px; }
+.filebar .icon { flex: none; color: var(--ink); }
+.filebar .file { margin: 0; flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.filebar .file .muted { font-size: 13px; }
+.filebar button { flex: none; }
+.intro.checked p { display: none; }
+.intro.checked h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; margin: 0; }
+
+/* Who signed: one row per person. */
+.signers { width: 100%; border-collapse: collapse; font-size: 15px; }
+.signers th { text-align: start; font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); padding-block: 8px; padding-inline: 0 8px; border-bottom: 1px solid var(--line); }
+.signers td { padding-block: 10px; padding-inline: 0 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.signers tr:last-child td { border-bottom: 0; }
+.signers .who strong, .signers .who .addr { display: block; overflow-wrap: anywhere; }
+.signers .who .addr { font-size: 14px; }
+.signers .how .why { margin-top: 4px; }
+
 /* The language menu, in the header beside the links. */
 .top-nav .lang { display: inline-flex; align-items: center; min-height: 44px; }
 .top-nav select { min-height: 36px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; font-weight: 600; }
 
-#summary > div { margin: 2px 0; overflow-wrap: anywhere; }
-.revisions { list-style: none; margin: 0; padding: 0; }
-.revisions > li { border-top: 1px solid var(--line); padding: 12px 0; }
-.revisions > li:first-child { border-top: 0; padding-top: 0; }
-.who { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
-.who .role { color: var(--muted); font-size: 14px; }
-.who strong { font-size: 16px; min-width: 0; overflow-wrap: anywhere; }
 .line { margin: 4px 0 0; overflow-wrap: anywhere; }
 .small { font-size: 14px; }
 .tag { display: inline-block; font-size: 13px; font-weight: 600; border-radius: 99px; padding: 1px 10px; }
@@ -165,22 +184,16 @@ button:disabled { opacity: .5; cursor: default; }
 .tag.warn { background: var(--warn-bg); color: var(--warn); }
 .tag.level { background: var(--level-bg); color: var(--ink-strong); }
 .why { color: var(--warn); font-size: 14px; margin: 4px 0 0; }
-.who .method { color: var(--muted); font-size: 14px; }
-/* A card's evidence behind "Details": closed on screen, open in print. */
-.details-toggle { margin-top: 6px; padding: 0 12px; font-size: 14px; }
-.details-toggle::before { content: "▸" / ""; margin-inline-end: 6px; }
-.details-toggle[aria-expanded="true"]::before { content: "▾" / ""; }
-.details-body { display: none; }
-.details-body.open { display: block; }
-@media print {
-  .details-toggle { display: none; }
-  .details-body { display: block; }
-}
+.sig { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-top: 8px; background: var(--code-bg); }
+.sig-head { margin: 0; overflow-wrap: anywhere; }
 .problems li { color: var(--bad); }
 .warnings li { color: var(--warn); }
-.audit { font-size: 14px; padding-inline-start: 20px; }
+.audit { font-size: 14px; list-style: none; margin: 8px 0 0; padding: 0; }
+.audit li { display: grid; grid-template-columns: minmax(170px, auto) 1fr; gap: 2px 14px; padding: 8px 0; border-top: 1px solid var(--line); margin: 0; }
+.audit .time { color: var(--muted); }
+.audit .what { overflow-wrap: anywhere; }
+.audit .detail { display: block; color: var(--muted); font-size: 13px; }
 .documents { margin: 4px 0 8px; padding-inline-start: 20px; }
-.audit li { margin: 4px 0; }
 details > summary { cursor: pointer; font-weight: 600; min-height: 32px; }
 code, pre { font-family: var(--font-mono); font-size: 13px; }
 code { word-break: break-all; background: var(--code-bg); padding: 0 4px; border-radius: 4px; }
@@ -197,6 +210,21 @@ footer.bottom { margin-top: 24px; border-top: 1px solid var(--line); background:
 .legal a { display: inline-flex; align-items: center; min-height: 32px; color: var(--muted); }
 .legal a:hover { color: var(--ink); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+@media (max-width: 600px) {
+  .verdict { padding: 22px 16px 18px; }
+  .verdict h2 { font-size: 22px; }
+  .facts { grid-template-columns: 1fr; }
+  .audit li { grid-template-columns: 1fr; }
+  /* The table becomes one block per signer: name and address, then what they did and how. */
+  .signers thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .signers, .signers tbody, .signers tr, .signers td { display: block; }
+  .signers tr { position: relative; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .signers tr:last-child { border-bottom: 0; }
+  .signers td { border: 0; padding-block: 0; padding-inline: 0 84px; }
+  .signers .did, .signers .how { color: var(--muted); font-size: 14px; }
+  .signers .result { position: absolute; inset-inline-end: 0; top: 10px; padding: 0; }
+}
 
 @media (max-width: 480px) {
   .intro h1 { font-size: 22px; }

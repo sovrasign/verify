@@ -14,6 +14,20 @@ While a version is being prepared its heading says `unreleased`; tagging it give
 
 ## [0.3.0] - unreleased
 
+- Schema 13, which `prepare` now writes: attachment fields (`field_type` `attachment`). A signer
+  attaches files (`SignRequest.attachments`: field, name, media type, bytes); each is embedded in
+  their own revision as an embedded file named `signpdf-attachment-<field>-<n>`, covered by their
+  signature, and the field's value lists each file's name, type, size and SHA-256 (canonical
+  JSON); the page shows the names. The verifier requires each revision to embed exactly its
+  envelope and the files its signer's attachment fields list (`attachment_mismatch`,
+  `unexpected_attachment`), and the report lists each signer's files (`attachments`). Versions 3
+  to 12 refuse attachment fields and keep their own rules (the file rule is version 13's); the
+  compatibility corpus and the attack vectors pass unchanged, and the corpus gains a v13 set (`spec/envelope-format.md` §4.4, §7.3).
+- Preparer and signer tokens may name an RFC 8693 actor (`act`): the report gives it as
+  `idp_actor` (`{sub, name}`), the certificate and the browser verifier say "through the app
+  <name>", and a malformed `act` refuses the token (docs/SECURITY_MODEL.md §5). A hosted service
+  uses it when it prepares revision 0 for its member through an app. Tokens without `act` verify
+  as before: the compatibility corpus passes unchanged.
 - Schema 12, which `prepare` now writes: each signer chooses their initials (rule `signer-v1`).
   A signer gives 1 to 3 letters the stamp font draws (`SignRequest.initials`, `signpdf sign
   --initials`; without them, the letters of their name as the preparer typed it). Their signature

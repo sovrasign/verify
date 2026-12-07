@@ -339,6 +339,15 @@ fn push_status(lines: &mut Vec<Line>, s: &SignatureStatus, indent: Option<&str>)
         if s.valid { "VALID" } else { "NOT VALID" },
         who
     )));
+    // Someone acted for that person (the token's RFC 8693 `act`): the app it went through, as
+    // the same provider states it.
+    if let Some(a) = &s.idp_actor {
+        lines.push(Line::Text(format!(
+            "{ind}Through: {} - app id {}",
+            a.name.as_deref().unwrap_or(&a.sub),
+            a.sub
+        )));
+    }
     // The level the verifier computed, and the evidence it rests on in plain words.
     if let Some(level) = s.level {
         let basis: Vec<String> = s.basis.iter().map(|b| b.describe()).collect();

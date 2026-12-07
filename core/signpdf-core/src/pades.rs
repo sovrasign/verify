@@ -325,6 +325,9 @@ pub struct SignOptions<'a> {
     pub appearance: SignAppearance,
     /// Attachment written into the same increment (covered by the signature).
     pub embed: Option<EmbeddedFile>,
+    /// Further files written into the same increment after `embed` (a signer's attachments,
+    /// [`crate::attachments`]), each also covered by the signature.
+    pub files: Vec<EmbeddedFile>,
     /// Field values to draw as read-only annotations in the same increment.
     pub field_texts: Vec<FieldText>,
     /// When set, a PAdES B-T signature timestamp is embedded.
@@ -352,7 +355,7 @@ const IMAGE_PLACEHOLDER: &[u8] = b"image bytes not loaded";
 
 /// What a parse keeps of a large image's bytes (see [`load_for_inspection`]).
 #[derive(Clone, Copy)]
-enum ImageBytes {
+pub(crate) enum ImageBytes {
     /// A fixed placeholder: for parses that never look at image content.
     Drop,
     /// The SHA-256 of the bytes: for parses whose objects are compared ([`audit_increment`]),
@@ -385,7 +388,7 @@ fn is_image_xobject(dict: &Dictionary) -> bool {
 /// never gives out `&mut Document`, so it can be neither changed nor saved (every lopdf writer
 /// takes `&mut self`). The engine builds its output from the input bytes and from dictionaries
 /// copied out of the parse, which never contain streams.
-struct Inspected(Document);
+pub(crate) struct Inspected(Document);
 
 impl std::ops::Deref for Inspected {
     type Target = Document;
@@ -413,7 +416,7 @@ impl std::ops::Deref for Inspected {
 ///
 /// What this changes for the increment audit, and why it is as strict as comparing bytes, is in
 /// the security review `docs/SECURITY_REVIEW_LOAD_FILTER.md`.
-fn load_for_inspection(pdf: &[u8], images: ImageBytes) -> lopdf::Result<Inspected> {
+pub(crate) fn load_for_inspection(pdf: &[u8], images: ImageBytes) -> lopdf::Result<Inspected> {
     // lopdf 0.42 calls the filter on every top-level object as it is read, before it unpacks
     // object streams, and keeps the object as the filter left it (only a `None` return, which
     // drops the object, matters there). It then calls the filter on every object unpacked from
@@ -694,6 +697,8 @@ pub fn pades_sign_increment(
     let widget_id = alloc();
     let sig_id = alloc();
     let embed_ids: Option<(ObjectId, ObjectId)> = embed.map(|_| (alloc(), alloc()));
+    let file_ids: Vec<(ObjectId, ObjectId)> =
+        opts.files.iter().map(|_| (alloc(), alloc())).collect();
     // Visible appearance (form XObject) when a caption and a non-degenerate rectangle are
     // supplied; otherwise the field stays invisible (no `/AP`).
     let appearance_id: Option<ObjectId> = match (&app.caption, app.rect) {
@@ -809,7 +814,12 @@ pub fn pades_sign_increment(
     } else {
         reserved_contents_hex(build_cms(signer, &cert, &[0; 32])?.len())
     };
-    let mut out = Increment::after(pdf, contents_hex_len + embed.map_or(0, |e| e.data.len()));
+    let mut out = Increment::after(
+        pdf,
+        contents_hex_len
+            + embed.map_or(0, |e| e.data.len())
+            + opts.files.iter().map(|f| f.data.len()).sum::<usize>(),
+    );
     let mut xref: Vec<(ObjectId, usize)> = Vec::new();
 
     let rect = app.rect.unwrap_or([0.0, 0.0, 0.0, 0.0]);
@@ -849,6 +859,9 @@ pub fn pades_sign_increment(
 
     if let (Some(e), Some((ef_id, fs_id))) = (embed, embed_ids) {
         write_embedded_file(&mut out, &mut xref, ef_id, fs_id, e);
+    }
+    for (f, (ef_id, fs_id)) in opts.files.iter().zip(file_ids) {
+        write_embedded_file(&mut out, &mut xref, ef_id, fs_id, f);
     }
 
     if let Some(font_id) = font_id {
@@ -1847,7 +1860,7 @@ pub fn pades_verify_all_with(digests: &DocumentDigests<'_>) -> Result<PadesScan>
 }
 
 /// Parse and bounds-check a `/ByteRange`, returning `(len1, start2, len2)` (start1 is always 0).
-fn checked_byte_range(br: &[i64], file_len: usize) -> Result<(usize, usize, usize)> {
+pub(crate) fn checked_byte_range(br: &[i64], file_len: usize) -> Result<(usize, usize, usize)> {
     if br.len() != 4 || br.iter().any(|&v| v < 0) {
         return Err(pades("malformed ByteRange"));
     }
@@ -3006,6 +3019,153 @@ pub struct IncrementAudit {
     /// has as many unless a violation says otherwise); 0 when the audit stopped before reading
     /// it.
     pub pages: u32,
+    /// The file specifications (`/Type /Filespec`) the update added, with their embedded files:
+    /// the envelope, and a signer's attachments. Each must come with its own new embedded-file
+    /// stream; one that does not, or a new embedded-file stream no new file specification holds,
+    /// is in `file_violations`.
+    pub added_files: Vec<AddedFile>,
+    /// Embedded-file streams the update added outside a new file specification of their own, and
+    /// new file specifications without one. Not in `violations`: the workflow applies the rule
+    /// from envelope schema version 13, and each version keeps its own rules
+    /// (docs/SECURITY_MODEL.md §8).
+    pub file_violations: Vec<String>,
+}
+
+/// A file specification an incremental update added, and the embedded file it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddedFile {
+    /// The file specification's `/F`.
+    pub name: String,
+    /// The embedded-file stream's `/Subtype`: the file's media type.
+    pub media_type: String,
+    /// The SHA-256 (lower-case hex) of the file's bytes, as read back (inflated); `None` when
+    /// they cannot be read.
+    pub sha256: Option<String>,
+    /// The length of those bytes.
+    pub size: u64,
+    /// Ways in which the file specification or its stream is built differently from what
+    /// SignPDF writes for a signer's attachment ([`write_embedded_file`]): another entry, a
+    /// `/UF` other than `/F`, a `/Params /Size` other than the length, bytes that do not read.
+    /// The envelope's own embedding has varied between builds, so only attachments are held to
+    /// it.
+    pub shape_problems: Vec<String>,
+}
+
+/// The files a revision added: every new file specification, with the embedded file it holds,
+/// and the violations of the rule that each new embedded-file stream belongs to exactly one new
+/// file specification.
+fn added_files(old: &Document, new: &Document) -> (Vec<AddedFile>, Vec<String>) {
+    let is_type =
+        |d: &Dictionary, t: &[u8]| matches!(d.get(b"Type"), Ok(Object::Name(n)) if n == t);
+    let mut streams: Vec<ObjectId> = Vec::new();
+    let mut specs: Vec<(ObjectId, &Dictionary)> = Vec::new();
+    for (id, obj) in &new.objects {
+        if old.objects.contains_key(id) {
+            continue;
+        }
+        match obj {
+            Object::Stream(s) if is_type(&s.dict, b"EmbeddedFile") => streams.push(*id),
+            Object::Dictionary(d) if is_type(d, b"Filespec") => specs.push((*id, d)),
+            _ => {}
+        }
+    }
+    let mut files = Vec::new();
+    let mut violations = Vec::new();
+    let mut held: Vec<ObjectId> = Vec::new();
+    let text = |o: Option<&Object>| match o {
+        Some(Object::String(s, _)) => Some(String::from_utf8_lossy(s).to_string()),
+        _ => None,
+    };
+    for (id, spec) in specs {
+        let mut shape = Vec::new();
+        let name = text(spec.get(b"F").ok()).unwrap_or_default();
+        if text(spec.get(b"UF").ok()).as_deref() != Some(name.as_str()) {
+            shape.push("its /UF is not its /F".to_string());
+        }
+        for (k, _) in spec.iter() {
+            if !matches!(
+                k.as_slice(),
+                b"Type" | b"F" | b"UF" | b"EF" | b"AFRelationship" | b"Desc"
+            ) {
+                shape.push(format!("it has a /{} entry", String::from_utf8_lossy(k)));
+            }
+        }
+        let ef = match spec.get(b"EF") {
+            Ok(Object::Dictionary(ef)) => Some(ef),
+            _ => None,
+        };
+        if ef.is_some_and(|ef| ef.len() != 1) {
+            shape.push("its /EF holds more than /F".into());
+        }
+        let stream_id = ef.and_then(|ef| ef.get(b"F").ok()?.as_reference().ok());
+        let stream = match stream_id {
+            Some(sid) if streams.contains(&sid) && !held.contains(&sid) => {
+                held.push(sid);
+                new.get_object(sid).ok().and_then(|o| o.as_stream().ok())
+            }
+            _ => {
+                violations.push(format!(
+                    "file specification {} {} does not hold a new embedded file of its own",
+                    id.0, id.1
+                ));
+                None
+            }
+        };
+        let mut file = AddedFile {
+            name,
+            media_type: String::new(),
+            sha256: None,
+            size: 0,
+            shape_problems: shape,
+        };
+        if let Some(stream) = stream {
+            file.media_type = match stream.dict.get(b"Subtype") {
+                Ok(Object::Name(n)) => String::from_utf8_lossy(n).to_string(),
+                _ => String::new(),
+            };
+            for (k, _) in stream.dict.iter() {
+                if !matches!(
+                    k.as_slice(),
+                    b"Type" | b"Subtype" | b"Filter" | b"Length" | b"Params"
+                ) {
+                    file.shape_problems.push(format!(
+                        "its embedded file has a /{} entry",
+                        String::from_utf8_lossy(k)
+                    ));
+                }
+            }
+            match attachment_bytes(stream) {
+                Ok(bytes) => {
+                    let size = bytes.len() as u64;
+                    let params_ok = match stream.dict.get(b"Params") {
+                        Ok(Object::Dictionary(p)) => {
+                            p.len() == 1
+                                && matches!(p.get(b"Size"), Ok(Object::Integer(n)) if *n >= 0 && *n as u64 == size)
+                        }
+                        _ => false,
+                    };
+                    if !params_ok {
+                        file.shape_problems
+                            .push("its /Params is not just its /Size".into());
+                    }
+                    file.sha256 = Some(crate::crypto::sha256_hex(&bytes));
+                    file.size = size;
+                }
+                Err(e) => file
+                    .shape_problems
+                    .push(format!("its embedded file cannot be read: {e}")),
+            }
+        }
+        files.push(file);
+    }
+    for sid in streams.iter().filter(|s| !held.contains(s)) {
+        violations.push(format!(
+            "embedded file {} {} was added outside a file specification of its own",
+            sid.0, sid.1
+        ));
+    }
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    (files, violations)
 }
 
 fn dict_without(d: &Dictionary, keys: &[&[u8]]) -> Dictionary {
@@ -3286,6 +3446,9 @@ pub fn audit_revisions(
             .violations
             .push("the form's settings were changed".into());
     }
+    let (files, violations) = added_files(old, new);
+    audit.added_files = files;
+    audit.file_violations = violations;
     Ok(audit)
 }
 
@@ -5061,7 +5224,7 @@ fn pdf_text_string(s: &str) -> String {
 /// The text of a PDF string object: UTF-16BE when it starts with that byte-order mark (see
 /// [`pdf_text_string`]), otherwise its bytes as UTF-8, which is how ASCII strings read. Bytes
 /// that do not decode become U+FFFD, so a malformed string never equals an expected text.
-fn decode_text_string(bytes: &[u8]) -> String {
+pub(crate) fn decode_text_string(bytes: &[u8]) -> String {
     let Some(utf16) = bytes.strip_prefix(&[0xFE, 0xFF]) else {
         return String::from_utf8_lossy(bytes).to_string();
     };

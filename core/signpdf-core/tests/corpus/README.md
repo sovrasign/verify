@@ -64,6 +64,10 @@ corpus/
                           documents with each signer's initials in their signature record; in
                           the envelope of several documents Bob chose BvB and Alice kept the
                           starting letters of her name, AE
+  v13/
+    2026-12-07-84b6f3a/   attachment fields: the v12 documents, with Bob attaching
+                          PO-2026-118.pdf (a one-page PDF) to the envelope of several documents
+                          (embedded in his revision, listed with its SHA-256 in his field)
   newer/
     schema-v1000.pdf      a sound document whose envelope claims version 1000
 ```
@@ -123,7 +127,9 @@ it), and `SOURCE.txt` with the commit, toolchain and commands.
 - and, from v9, an envelope that names its initials rule (`name-v1`) with initials stamps of the
   slot names (`AE`, `BB`) where the addresses would give other letters (`tests/initials_name.rs`);
 - and, from v12, initials the signers chose (`signer-v1`): each stamp is the letters its signer's
-  record keeps, one chosen (`BvB`) and one the starting value (`AE`) (`tests/initials_signer.rs`).
+  record keeps, one chosen (`BvB`) and one the starting value (`AE`) (`tests/initials_signer.rs`);
+- and, from v13, a file a signer attached, embedded in their revision and matching the size, type
+  and SHA-256 their attachment field lists (`tests/attachments.rs`).
 
 `newer/schema-v1000.pdf` is used by the FFI tests, the WASM tests and `web/verifier/versions.mjs`
 to check that a document from a newer build is refused with the "unsupported version" error

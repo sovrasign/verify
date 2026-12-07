@@ -1,9 +1,9 @@
 # SignPDF envelope format
 
 **Status:** experimental until the first hosted release (§13.1); open items in §14.
-**Envelope schema version:** 12 (the newest this specification describes).
+**Envelope schema version:** 13 (the newest this specification describes).
 **Oldest supported version:** 3.
-**Specification revision:** 12.0 (2026-11-20).
+**Specification revision:** 13.0 (2026-12-07).
 **Licence:** this text is licensed under CC BY 4.0 (`LICENSES/CC-BY-4.0.txt`); the test vectors
 it refers to are CC0 (`LICENSES/CC0-1.0.txt`).
 **Copyright:** 2026 Sovrasign LLC and contributors.
@@ -163,9 +163,9 @@ timestamp; their record's `signed_prefix_len` then includes it.
 
 ## 4. The envelope
 
-### 4.1 Members (schema version 12)
+### 4.1 Members (schema version 13)
 
-Version 12 has the members of version 11, with the initials rule `signer-v1` and the signature
+Version 13 has the members of version 12, with attachment fields (§4.4, §7.3). Version 12 has the members of version 11, with the initials rule `signer-v1` and the signature
 record's `initials` (§4.6, §6.1). Version 11 has the members of version 10; it changes only what
 the engine draws (§4.8).
 
@@ -223,7 +223,8 @@ origin bottom-left), `assigned_signer` (a slot `id`), `required`, and OPTIONAL `
 `label`, `group`, `options`, `date_format`, `signing_date` (omitted when false),
 `number_format` and, from version 8, `value_format`, `length`, `check_message` and `formula`.
 `field_type` is one of `signature`, `initials`, `date`, `text`, `multiline`, `checkbox`, `radio`,
-`dropdown`, from version 7, `number` and, from version 8, `formula`.
+`dropdown`, from version 7, `number`, from version 8, `formula` and, from version 13,
+`attachment`.
 
 - A field's `value` is written only by the revision of its assigned signer, once, and only for
   that signer's empty fields (`field_tampered`). A decline fills none.
@@ -254,6 +255,15 @@ origin bottom-left), `assigned_signer` (a slot `id`), `required`, and OPTIONAL `
   OPTIONAL `check_message`, 1 to 200 characters without control characters, the preparer's own
   message shown to a signer whose value is refused. It is a prepared term but never decides
   whether a value or a document is valid. A `formula` field has none.
+- `attachment`, from version 13: the files the signer attached, as canonical JSON (no spaces,
+  members in this order): `[{"name":"PO-118.pdf","type":"application/pdf","size":1234,
+  "sha256":"<64 lower-case hex>"}]`, 1 to 10 files; a field with no file has no `value`. `name`
+  is 1 to 200 characters without control, bidirectional-control, `/` or `\` characters; `type`
+  is a lower-case media type `type/subtype` (letters, digits, `.+-`, at most 100 characters);
+  `size` is 1 to 25 165 824 bytes (24 MiB), 50 331 648 (48 MiB) for all the files of a revision.
+  Each file is embedded in the signer's revision (§7.3). The field draws the names, separated by
+  `, `. It takes no `label` rule other than any field's, and no format, length, options or
+  number format. Versions before 13 refuse an attachment field.
 - `formula`, from version 8: REQUIRED `formula` `{expr, map}` and `number_format` (`decimals`,
   `style`, OPTIONAL `currency`; no `min` or `max`). `expr` is a formula of at most 2000 bytes in
   the language of the reference `formula.rs` (numbers, `{reference}`, `+ - * /`, comparisons,
@@ -550,6 +560,18 @@ rule holds: pen strokes, or (typed) closed filled paths in the engine's one colo
 the area; from version 6 the box MUST show exactly the record's `drawing`, or nothing. The
 complete rules are `docs/SECURITY_MODEL.md` §2 item 4.
 
+The increment embeds its envelope (§3.2) and, from version 13, one file per entry of the signer's
+attachment fields (in a revision that signs), and nothing else: each as a new `/EmbeddedFile`
+stream (`/Subtype` its media type, `/Params << /Size n >>`, unfiltered or `/FlateDecode`) held by
+a new `/Filespec` of its own with equal `/F` and `/UF` `signpdf-attachment-<field id>-<n>` (`n`
+from 1, in the order the value lists the files), `/AFRelationship /Supplement` and a `/Desc`.
+The file's length, media type and SHA-256 MUST be those its entry lists
+(`attachment_mismatch`); any other file specification, or an embedded-file stream outside one of
+its own, is refused (`unexpected_attachment`). These rules are version 13's; a verifier applies
+none of them to an older version. The files are not in the catalog's
+`/Names` tree (like the envelope, so that the catalog does not change); a host extracts them by
+their `/F`.
+
 ### 7.4 Envelope state
 
 An envelope is **complete** when every slot is `signed`, and **declined** (void) when any slot
@@ -766,6 +788,7 @@ experimental version may change in place and its corpus fixtures are then replac
 | 10 | `stamp`: the word and colour of the document-ID stamp, chosen by the preparing host |
 | 11 | no new member: the signature box shows the drawing large with the details under it (§4.8), and the document-ID stamp's box is measured from Helvetica's widths (§4.7) |
 | 12 | `initials_rule` `signer-v1` and the records' `initials`: each signer chooses the letters of their initials stamps, and their own signature covers them (§4.6) |
+| 13 | attachment fields (`field_type` `attachment`): the signer's files are embedded in their revision and the field's value lists each one's name, type, size and SHA-256 (§4.4, §7.3) |
 
 ### 13.2 Unknown versions
 
@@ -831,6 +854,8 @@ every code there is listed here.
 | `field_tampered` | A field was filled or changed by someone who may not. |
 | `field_value_invalid` | A field holds a value its rules do not allow. |
 | `formula_mismatch` | A formula field does not hold what its formula computes. |
+| `attachment_mismatch` | A file a signer attached is missing or was changed. |
+| `unexpected_attachment` | A signer's revision holds a file that none of their fields names. |
 | `record_malformed` | A signer's record holds evidence in the wrong form. |
 | `audit_log_rewritten` | The audit log was rewritten, or does not record the signer's action. |
 | `unsigned_insertion` | Unsigned changes were inserted before a signature. |

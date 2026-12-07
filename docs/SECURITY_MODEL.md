@@ -175,6 +175,19 @@ headline `valid = integrity_ok && identities_trusted`.
      exact decimal arithmetic and rejects a difference (`formula_mismatch`), and redraws the
      value. Preparation lets a formula read only fields of its own signer or of a signer who
      signs before, so a later signer cannot change a total someone already signed.
+   - **attached files** (schema version 13): an attachment field holds either nothing or the
+     canonical list of the files the signer attached (name, media type, size, SHA-256; 1 to 10
+     files, `attachments::parse_value`). The increment embeds each one as a new embedded-file
+     stream in a new file specification of its own named `signpdf-attachment-<field>-<n>`
+     (`pades::IncrementAudit::added_files`), and the verifier requires exactly the files the
+     signer's fields list, with their size, type and SHA-256 (`attachment_mismatch`), and
+     nothing but them and the revision's one envelope (`unexpected_attachment`). That last rule
+     is version 13's: older versions keep their own rules (§8), under which a revision's extra
+     file specification is an orphan object no viewer lists and the verifier ignores. A file name of the
+     signer's can never be taken for the envelope: the envelope is read by its own name, which no
+     attachment's `/F` can be. The engine judges only the form of a file: whether its type is
+     what it claims and whether it is safe to open is the host's business (a hosted service
+     sniffs and scans each file before the signer can attach it).
    - **initials stamps** hold the letters of the envelope's `initials_rule`
      (`spec/envelope-format.md` §4.6). In schema versions 9 to 11 (`name-v1`) they are derived
      from the slot's sealed `name` and the verified email address. From version 12
@@ -584,6 +597,13 @@ zone's date).
 - Every identity needs an email the provider verified (`email_verified`), whatever its slot asks
   for; `required_email` then matches it exactly. Microsoft personal (MSA) accounts count as verified.
   Microsoft organizational accounts count only with the tenant-verified `xms_edov` claim.
+- **Acting through an app.** A token may name an RFC 8693 actor (`act`: `{"sub", "name"?}`), the
+  party acting for the person it names, such as the app a hosted service prepared a document
+  through. The identity stays the person's; the report gives the actor as `idp_actor` and the
+  certificate says "Through: <name> - app id <sub>". The provider states it, so it is as
+  trustworthy as the email; the name is the one the app registered with that provider. A token
+  whose `act` is not an object with a non-empty string `sub` (and, if present, a string `name`)
+  is refused, so an actor is never dropped silently. A nested `act` (an earlier actor) is not read.
 - **Assurance levels.** The verifier computes each identity's level, L1 to L5, and the basis it
   rests on, from the token and what its trust store says about the issuer (`kind`, §3); the
   report gives `level` and `basis` (`[{"method", "issuer", "organization"?}]`) for every identity
@@ -814,7 +834,8 @@ verifiable for as long as anyone keeps it. The engine's rules are in
 | 9 | from 8 November 2026 | experimental, verified and signed (documents on hosted services that ran it keep their yellow "SignPDF Document" stamp and verify): version 8 with the required `initials_rule` (`name-v1`): initials stamps are the letters of the slot's name, which the preparer signs, else of the verified email address (`spec/envelope-format.md` §4.6) |
 | 10 | from 14 November 2026 | experimental, verified and signed (documents on hosted services that ran it keep their framed `Signed by:` signature boxes and verify): version 9 with the optional `stamp`: the word and colour (`yellow` or `green`) of the document-ID stamp, chosen by the preparing host and part of the prepared terms; the verifier redraws the stamp from it (`spec/envelope-format.md` §4.7) |
 | 11 | from 14 November 2026 | experimental, verified and signed (documents on hosted services that ran it keep their initials from the slot's name, `name-v1`, and verify): the JSON of version 10; the signature box shows the drawing (or the email) large with `Sig <code> · <time> · via <Provider>` and the email in one small row under it, and the document-ID stamp's box is measured from Helvetica's widths (`spec/envelope-format.md` §4.7, §4.8) |
-| 12 | from 20 November 2026 | experimental, written by prepare (`SCHEMA_VERSION` = 12): version 11 whose `initials_rule` is `signer-v1`: each signer chooses their initials (1 to 3 letters), their signature record keeps them (`initials`) and the verifier checks every initials stamp against that record (`spec/envelope-format.md` §4.6) |
+| 12 | from 20 November 2026 | experimental, verified and signed: version 11 whose `initials_rule` is `signer-v1`: each signer chooses their initials (1 to 3 letters), their signature record keeps them (`initials`) and the verifier checks every initials stamp against that record (`spec/envelope-format.md` §4.6) |
+| 13 | from 7 December 2026 | experimental, written by prepare (`SCHEMA_VERSION` = 13): version 12 with attachment fields: the signer's files are embedded in their revision, and the field's value lists each one's name, type, size and SHA-256; versions before 13 refuse an attachment field (`spec/envelope-format.md` §4.4, §7.3) |
 | newer | a later build | refused with "unsupported version" (see below) |
 
 **Experimental until the first hosted release.** No document written before that release
@@ -860,7 +881,8 @@ These hold already, for every version:
 build of each supported version, each with that build's own verification report. Their reports
 from before assurance levels give `assurance` (`consumer`, `enterprise`); the corpus check reads
 it as the level today's verifier computes for the same identity (the test issuer is an account
-provider, so `consumer` is L2 and `enterprise` L3). The v12 set has the documents of the v11 set
+provider, so `consumer` is L2 and `enterprise` L3). The v13 set has the documents of the v12 set
+with Bob attaching PO-2026-118.pdf in the envelope of several documents. The v12 set has the documents of the v11 set
 with each signer's initials in their record: Bob chose `BvB` for the envelope of several
 documents and Alice kept the starting letters of her name (`AE`). The v11 set, 2026-11-14-e2c3186, has the
 documents of the v10 set drawn with version 11's signature box and measured stamp. The v10 set,

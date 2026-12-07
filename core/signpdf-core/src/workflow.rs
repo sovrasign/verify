@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::algorithms::{
     Algorithm, AlgorithmPolicy, AlgorithmPolicyStatus, AlgorithmUse, AlgorithmVerdict,
 };
+use crate::attachments::{self, AttachedFile, AttachmentUpload};
 use crate::container;
 use crate::crypto::{self, sha256_hex, KeyPair};
 use crate::dates;
@@ -185,6 +186,11 @@ pub struct SignRequest {
     /// signer has no further initials field, declines, or the envelope derives its letters
     /// (`name-v1` and older rules): a host shows the field only under `signer-v1`.
     pub initials: Option<String>,
+    /// The files the signer attaches to their attachment fields (envelope schema version 13,
+    /// [`attachments`]), in the order each field lists them: embedded in the signer's revision,
+    /// and named with their size, type and SHA-256 in the field's value. A field with no file
+    /// keeps no value. Ignored when the signer declines.
+    pub attachments: Vec<AttachmentUpload>,
 }
 
 /// Outcome of checking an embedded RFC 3161 timestamp.
@@ -279,6 +285,11 @@ pub struct SignatureStatus {
     /// The provider that vouched for the signer (the token `iss`).
     #[serde(default)]
     pub idp_issuer: String,
+    /// Who acted for the person the token names, when its provider says someone did (the
+    /// token's RFC 8693 `act` claim, [`oidc::TokenActor`]): for example the app a hosted service
+    /// prepared the document through. As trustworthy as the email: the same provider states it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idp_actor: Option<oidc::TokenActor>,
     /// The assurance level the verifier computed for the identity (`L1` … `L5`), from the token
     /// and what the trust store says about its issuer: set when the identity is trusted (or
     /// accepted through the insecure dev opt-in), and when it is anchored but below its slot's
@@ -325,6 +336,29 @@ pub struct SignatureStatus {
     /// name or the email address).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub initials: String,
+    /// The files the signer attached in this revision (envelope schema version 13), as their
+    /// attachment fields list them, each with whether the revision embeds exactly that file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentStatus>,
+}
+
+/// A file a signer attached ([`crate::attachments`]), as the verifier found it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct AttachmentStatus {
+    /// The attachment field that lists it.
+    pub field_id: String,
+    /// The file's name, as the signer gave it.
+    pub name: String,
+    /// Its media type.
+    pub media_type: String,
+    /// Its length in bytes.
+    pub size: u64,
+    /// The SHA-256 of its bytes (lower-case hex), as the field's value states it: anyone holding
+    /// a copy of the file can compare it.
+    pub sha256: String,
+    /// The revision embeds a file with exactly this size, type and SHA-256, as the engine embeds
+    /// it. When false, the document is invalid (`attachment_mismatch`).
+    pub embedded: bool,
 }
 
 /// Trusted evidence that a revision's signature existed by a time: a trusted RFC 3161 timestamp
@@ -1717,6 +1751,7 @@ fn sign_inner(
 
     let mut field_texts: Vec<FieldText> = Vec::new();
     let mut chosen_initials: Option<String> = None;
+    let mut attached: Vec<EmbeddedFile> = Vec::new();
     let drawing = signer_drawing(request, env.schema_version)?;
     if kind == RecordKind::Signed {
         if let Some(drawing) = &drawing {
@@ -1742,6 +1777,11 @@ fn sign_inner(
             if field.field_type == FieldType::Formula {
                 return Err(SignPdfError::Workflow(format!(
                     "field {fid} is computed by its formula when you sign and takes no value"
+                )));
+            }
+            if field.field_type == FieldType::Attachment {
+                return Err(SignPdfError::Workflow(format!(
+                    "field {fid} takes files (the sign request's attachments), not a value"
                 )));
             }
             // Checkbox and radio answers are stored canonically, as `true` or `false`.
@@ -1812,6 +1852,7 @@ fn sign_inner(
                 checked_text(field, val)?
             });
         }
+        attached = apply_attachments(&mut env, &signer_id, &request.attachments)?;
         // Every captioned checkbox and radio option of this signer gets an explicit answer, so
         // a box left unticked is recorded, and drawn, as unticked.
         for f in env
@@ -1984,6 +2025,7 @@ fn sign_inner(
     let mut opts = SignOptions {
         appearance,
         embed: Some(envelope_attachment(&env)?),
+        files: attached,
         field_texts,
         timestamper,
         reserve_timestamp,
@@ -3076,6 +3118,7 @@ fn check_preparer_revision(
         Ok(identity) => {
             status.idp_email = identity.email.clone();
             status.idp_issuer = identity.issuer.clone();
+            status.idp_actor = identity.actor.clone();
             let t = identity_check(
                 trust,
                 algorithms,
@@ -3243,6 +3286,36 @@ fn check_signer_revision(
                 ));
             }
             added = audit.added_annotations.clone();
+            // From version 13, what the revision embeds: its envelope and its signer's files,
+            // nothing else. Older versions keep their own rules (docs/SECURITY_MODEL.md §8).
+            let files_checked = e0.schema_version >= schema::ATTACHMENTS_FROM;
+            if files_checked {
+                problems.extend(coded(
+                    m::UNEXPECTED_ATTACHMENT,
+                    audit.file_violations.iter().cloned(),
+                ));
+            }
+            match &record {
+                _ if !files_checked => {}
+                Some(r) => {
+                    let (files, file_problems) = check_added_files(&cur.env, r, &audit.added_files);
+                    status.attachments = files;
+                    problems.extend(file_problems);
+                }
+                // Without a record, nothing may be embedded but the envelope.
+                None => problems.extend(
+                    audit
+                        .added_files
+                        .iter()
+                        .filter(|a| a.name != ENVELOPE_NAME)
+                        .map(|a| {
+                            Finding::new(
+                                m::UNEXPECTED_ATTACHMENT,
+                                format!("the revision embeds a file ('{}')", a.name),
+                            )
+                        }),
+                ),
+            }
         }
         Err(e) => problems.push(Finding::new(
             m::AUDIT_FAILED,
@@ -3301,6 +3374,7 @@ fn check_signer_revision(
                 Ok(identity) => {
                     status.idp_email = identity.email.clone();
                     status.idp_issuer = identity.issuer.clone();
+                    status.idp_actor = identity.actor.clone();
                     let tr = identity_check(
                         trust,
                         algorithms,
@@ -4216,6 +4290,12 @@ fn check_signer_fields(env: &Envelope, signer_id: &str) -> std::result::Result<(
                 })?;
             }
         }
+        if f.field_type == FieldType::Attachment {
+            if let Some(v) = f.value.as_deref() {
+                attachments::parse_value(v)
+                    .map_err(|e| format!("attachment field {} {e}", f.id))?;
+            }
+        }
         if f.field_type == FieldType::Dropdown {
             if let Some(v) = f.value.as_deref().filter(|v| !v.is_empty()) {
                 if !is_option(f, v) {
@@ -4311,6 +4391,13 @@ fn rendered(f: &Field) -> Option<(String, FieldMark)> {
                     .unwrap_or_else(|_| v.to_string()),
             )
         }
+        // The names of the attached files (a value that does not list files, which no signer
+        // revision may hold, is drawn as it is).
+        FieldType::Attachment if !v.is_empty() => Some(
+            attachments::parse_value(v)
+                .map(|files| attachments::display(&files))
+                .unwrap_or_else(|_| v.to_string()),
+        ),
         // Text (and a date that is not YYYY-MM-DD, which no signer revision may hold), and the
         // engine-generated stamps of non-primary signature/initials fields.
         _ => (!v.is_empty()).then(|| v.to_string()),
@@ -4850,6 +4937,183 @@ fn envelope_attachment(env: &Envelope) -> Result<EmbeddedFile> {
         relationship: "Data".to_string(),
         description: format!("SignPDF workflow envelope: {}", env.title),
     })
+}
+
+/// The `/Desc` of a signer's attachment's file specification (the verifier does not read it).
+const ATTACHMENT_DESCRIPTION: &str = "Signer attachment";
+
+/// Put signer `signer_id`'s `uploads` in their attachment fields: each field's value lists its
+/// files ([`attachments::encode_value`]), and the files to embed in the revision are returned,
+/// named [`attachments::filespec_name`]. Refuses a file for a field that is not one of the
+/// signer's attachment fields, a malformed entry, too many files in a field, and more than
+/// [`attachments::MAX_REVISION_BYTES`] in all.
+fn apply_attachments(
+    env: &mut Envelope,
+    signer_id: &str,
+    uploads: &[AttachmentUpload],
+) -> Result<Vec<EmbeddedFile>> {
+    let refuse = |m: String| SignPdfError::Workflow(m);
+    let total: usize = uploads.iter().map(|u| u.data.len()).sum();
+    if total > attachments::MAX_REVISION_BYTES {
+        return Err(refuse(format!(
+            "the attached files hold more than {} MB together",
+            attachments::MAX_REVISION_BYTES / (1024 * 1024)
+        )));
+    }
+    let mut by_field: Vec<(String, Vec<&AttachmentUpload>)> = Vec::new();
+    for u in uploads {
+        let fid = &u.field_id;
+        let field = env
+            .fields
+            .iter()
+            .find(|f| &f.id == fid)
+            .ok_or_else(|| refuse(format!("unknown field {fid}")))?;
+        if field.assigned_signer != signer_id {
+            return Err(refuse(format!(
+                "field {fid} is not assigned to signer {signer_id}"
+            )));
+        }
+        if field.field_type != FieldType::Attachment {
+            return Err(refuse(format!("field {fid} is not an attachment field")));
+        }
+        match by_field.iter_mut().find(|(id, _)| id == fid) {
+            Some((_, list)) => list.push(u),
+            None => by_field.push((fid.clone(), vec![u])),
+        }
+    }
+    let mut files = Vec::new();
+    for (fid, list) in by_field {
+        if list.len() > attachments::MAX_FILES_PER_FIELD {
+            return Err(refuse(format!(
+                "field {fid} holds at most {} files",
+                attachments::MAX_FILES_PER_FIELD
+            )));
+        }
+        let entries: Vec<AttachedFile> = list.iter().map(|u| AttachedFile::of(u)).collect();
+        for e in &entries {
+            e.check()
+                .map_err(|why| refuse(format!("field {fid}: the file {why}")))?;
+        }
+        if let Some(f) = env.fields.iter_mut().find(|f| f.id == fid) {
+            f.value = Some(attachments::encode_value(&entries));
+        }
+        files.extend(list.iter().enumerate().map(|(i, u)| EmbeddedFile {
+            name: attachments::filespec_name(&fid, i),
+            data: u.data.clone(),
+            mime: u.media_type.clone(),
+            relationship: attachments::RELATIONSHIP.to_string(),
+            description: ATTACHMENT_DESCRIPTION.to_string(),
+        }));
+    }
+    Ok(files)
+}
+
+/// What a signer revision embeds besides its envelope (`added`, from the increment audit) must
+/// be exactly the files its signer's attachment fields list, each with the listed size, type and
+/// SHA-256. Returns each listed file's status, and the problems: `attachment_mismatch` (a listed
+/// file missing, or different) and `unexpected_attachment` (anything else embedded).
+fn check_added_files(
+    env: &Envelope,
+    rec: &SignatureRecord,
+    added: &[pades::AddedFile],
+) -> (Vec<AttachmentStatus>, Vec<Finding>) {
+    let mut statuses = Vec::new();
+    let mut problems = Vec::new();
+    let mut used = vec![false; added.len()];
+    // The revision's own envelope: exactly one.
+    let envelopes: Vec<usize> = (0..added.len())
+        .filter(|i| added[*i].name == ENVELOPE_NAME)
+        .collect();
+    if envelopes.len() > 1 {
+        problems.push(Finding::new(
+            m::UNEXPECTED_ATTACHMENT,
+            "the revision embeds more than one envelope",
+        ));
+    }
+    for i in envelopes {
+        used[i] = true;
+    }
+    if rec.kind == RecordKind::Signed {
+        for f in env
+            .fields
+            .iter()
+            .filter(|f| f.assigned_signer == rec.signer_id && f.field_type == FieldType::Attachment)
+        {
+            let Some(listed) = f
+                .value
+                .as_deref()
+                .and_then(|v| attachments::parse_value(v).ok())
+            else {
+                continue;
+            };
+            for (n, entry) in listed.iter().enumerate() {
+                let name = attachments::filespec_name(&f.id, n);
+                let found = added
+                    .iter()
+                    .enumerate()
+                    .find(|(i, a)| !used[*i] && a.name == name);
+                let embedded = match found {
+                    Some((i, a)) => {
+                        used[i] = true;
+                        let same = a.sha256.as_deref() == Some(entry.sha256.as_str())
+                            && a.size == entry.size
+                            && a.media_type == entry.media_type;
+                        if !same {
+                            problems.push(Finding::new(
+                                m::ATTACHMENT_MISMATCH,
+                                format!(
+                                    "the file '{}' embedded for field {} is not the file its \
+                                     value names (size, type or SHA-256 differ)",
+                                    entry.name, f.id
+                                ),
+                            ));
+                        }
+                        for why in &a.shape_problems {
+                            problems.push(Finding::new(
+                                m::ATTACHMENT_MISMATCH,
+                                format!(
+                                    "the file '{}' of field {} is not embedded as the engine \
+                                     embeds it: {why}",
+                                    entry.name, f.id
+                                ),
+                            ));
+                        }
+                        same && a.shape_problems.is_empty()
+                    }
+                    None => {
+                        problems.push(Finding::new(
+                            m::ATTACHMENT_MISMATCH,
+                            format!(
+                                "the file '{}' that field {} names is not embedded in the \
+                                 revision",
+                                entry.name, f.id
+                            ),
+                        ));
+                        false
+                    }
+                };
+                statuses.push(AttachmentStatus {
+                    field_id: f.id.clone(),
+                    name: entry.name.clone(),
+                    media_type: entry.media_type.clone(),
+                    size: entry.size,
+                    sha256: entry.sha256.clone(),
+                    embedded,
+                });
+            }
+        }
+    }
+    for (a, _) in added.iter().zip(&used).filter(|(_, u)| !**u) {
+        problems.push(Finding::new(
+            m::UNEXPECTED_ATTACHMENT,
+            format!(
+                "the revision embeds a file ('{}') that none of its signer's attachment fields \
+                 names",
+                a.name
+            ),
+        ));
+    }
+    (statuses, problems)
 }
 
 /// The first envelope schema version whose signature records keep the signer's drawing
@@ -5520,6 +5784,7 @@ mod tests {
             tenant_id: None,
             name: Some("ceo@bigcorp.example".into()),
             acr: None,
+            actor: None,
         };
         assert_eq!(display_name(&identity), "mallory@example.com");
     }

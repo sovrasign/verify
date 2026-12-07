@@ -164,6 +164,10 @@ catalogue! {
         "A field holds a value its rules do not allow.");
     FORMULA_MISMATCH = ("formula_mismatch", Error,
         "A formula field does not hold what its formula computes.");
+    ATTACHMENT_MISMATCH = ("attachment_mismatch", Error,
+        "A file a signer attached is missing or was changed.");
+    UNEXPECTED_ATTACHMENT = ("unexpected_attachment", Error,
+        "A signer's revision holds a file that none of their fields names.");
     RECORD_MALFORMED = ("record_malformed", Error,
         "A signer's record holds evidence in the wrong form.");
     AUDIT_LOG_REWRITTEN = ("audit_log_rewritten", Error,

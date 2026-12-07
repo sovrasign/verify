@@ -58,9 +58,11 @@ function zoneParts(d, zone) {
  * (30 Oct, 06:04 UTC)"; in UTC itself only "3 Nov 2026, 14:02 UTC". With seconds: "14:02:11".
  * The input as is when it is no time.
  */
-export function fmtTime(iso, { seconds = false } = {}) {
+export function fmtTime(iso, { seconds = false, withUtc = true } = {}) {
   const d = new Date(iso);
   if (!iso || Number.isNaN(d.getTime())) return iso || t("time_unknown");
+  // withUtc: false drops the UTC instant in brackets, for a short fact; the details keep it.
+  if (!withUtc) return fmtTime(iso, { seconds }).replace(/ \([^()]*UTC\)$/, "");
   if (lang() !== "en") return fmtTimeIntl(d, seconds);
   const clock = (h, m, s) => `${two(h)}:${two(m)}${seconds ? `:${two(s)}` : ""}`;
   const utc = `${clock(d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds())} UTC`;
@@ -213,6 +215,45 @@ export function verdict(report) {
   return { kind: "bad", title: t("v_bad_title"), line: t("v_bad_line") };
 }
 
+/**
+ * The browser tab after a check (bf-verifier-tab-icon, founder 2026-12-07: "S plus result badge"):
+ * the title names the answer ("Valid - Sovrasign Verify"); the Sovrasign S gets a small badge only
+ * for an answer about the document itself (a report or a seal): a green check (`ok`: intact, every
+ * identity confirmed), an amber "i" (`warn`: intact, not every identity confirmed, or a seal not
+ * recognized), a red cross (`bad`: changed or not valid). A file the page could not read, or one
+ * Sovrasign did not sign, keeps the plain S. The tab is a reminder only: any site can draw a check
+ * in its tab, so the answer on the page is what counts.
+ */
+export function tabView(v, { aboutDocument }) {
+  const badge = aboutDocument && ["ok", "warn", "bad"].includes(v.kind) ? v.kind : null;
+  return { title: t("tab_result", { result: v.title }), badge };
+}
+
+/** The badges' drawings, in the 32-unit grid of brand/sovrasign/icon/favicon.svg, bottom right. */
+const TAB_BADGES = {
+  ok: ["#157a4a", "<path d='M20.9 24.6 L23.4 27.1 L28.1 22.2' fill='none' stroke='#ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/>"],
+  warn: ["#e9a23b", "<path d='M24.5 23.8 V28' fill='none' stroke='#2b1d00' stroke-width='2.2' stroke-linecap='round'/><circle cx='24.5' cy='21.1' r='1.3' fill='#2b1d00'/>"],
+  bad: ["#b3261e", "<path d='M22.1 22.1 L26.9 26.9 M26.9 22.1 L22.1 26.9' fill='none' stroke='#ffffff' stroke-width='2.2' stroke-linecap='round'/>"],
+};
+
+/**
+ * The tab icon's `href` with `badge` drawn on the S: `plain` is the page's own data: URL (build.mjs
+ * `<!--icon-->`); a white ring keeps the badge apart from the S in light and dark tab bars. No
+ * badge, or an icon that is not an inline SVG: `plain` unchanged.
+ */
+export function badgedIcon(plain, badge) {
+  const prefix = "data:image/svg+xml,";
+  const drawing = TAB_BADGES[badge];
+  if (!drawing || !plain.startsWith(prefix)) return plain;
+  const svg = decodeURIComponent(plain.slice(prefix.length));
+  const end = svg.lastIndexOf("</svg>");
+  if (end < 0) return plain;
+  const [fill, mark] = drawing;
+  const add = `<circle cx='24.5' cy='24.5' r='7.5' fill='#ffffff'/><circle cx='24.5' cy='24.5' r='6.3' fill='${fill}'/>${mark}`;
+  const out = svg.slice(0, end) + add + svg.slice(end);
+  return prefix + out.replace(/[%#<>{}]/g, (c) => encodeURIComponent(c));
+}
+
 /** Adobe Acrobat Reader and the European Commission's DSS validation demo (spec 01 Q2). */
 export const OTHER_VERIFIERS = [
   { key: "v_other_link_acrobat", href: "https://get.adobe.com/reader/" },
@@ -351,6 +392,50 @@ function verifiedEmail(s) {
   return s.idp_email && s.identity_trust === "trusted" ? s.idp_email : "";
 }
 
+// Identity reasons that only say this verifier's trust list does not hold the provider, its key
+// or the app the sign-in was made for: the signature may well be sound, but this page cannot
+// confirm who made it.
+const UNLISTED = new Set(["unknown-issuer", "unknown-key", "untrusted-audience"]);
+
+/**
+ * A revision's result: "valid"; "unconfirmed" when the document is intact and the only thing
+ * wrong with this signature is a provider or key outside this verifier's trust list (amber, never
+ * red); "invalid" for anything else, such as a broken signature or a wrong signer.
+ */
+export function revisionStatus(s, report) {
+  if (s.valid) return "valid";
+  if (!report.integrity_ok || !UNLISTED.has(s.identity_trust)) return "invalid";
+  const mine = (report.findings || []).filter(
+    (f) => f.revision === s.index || (s.signer_id && f.signer === s.signer_id),
+  );
+  const unlisted = (f) => /^identity_(unknown_issuer|unknown_key|untrusted_audience)$/.test(f.code || "");
+  return mine.length && mine.every(unlisted) ? "unconfirmed" : "invalid";
+}
+
+/** The tag for a status: {text, kind}. */
+export function statusTag(status) {
+  if (status === "valid") return { text: t("tag_valid"), kind: "ok" };
+  if (status === "unconfirmed") return { text: t("tag_not_confirmed"), kind: "warn" };
+  return { text: t("tag_not_valid"), kind: "bad" };
+}
+
+/**
+ * How the signer says they signed in, when no trusted evidence backs it: the provider the token
+ * names, with its address when the provider goes by a brand name ("Google sign-in
+ * (accounts.google.com)"). The page shows why it is not confirmed beside it.
+ */
+function statedMethod(s, trust) {
+  if (!s.idp_issuer) return "";
+  const text = methodText({ method: "account", issuer: s.idp_issuer }, trust);
+  let host = "";
+  try {
+    host = new URL(s.idp_issuer).host;
+  } catch {
+    host = "";
+  }
+  return host && !text.includes(host) ? `${text} (${host})` : text;
+}
+
 /**
  * One revision in words, for the page to lay out:
  * {role, who, label, email, valid, tags: [{text, kind}], method, identity: [lines], why, time,
@@ -367,9 +452,20 @@ export function revisionView(s, report, trust) {
   const who = email || t("who_unverified");
   const given = (preparer ? env.created_by : slot?.name) || "";
   const label = given && given !== email ? t(preparer ? "label_preparer" : "label_slot", { name: given }) : "";
+  // Prepared through an app (the token's RFC 8693 `act`, as its provider states it): Sovrasign
+  // prepared revision 0 for its member, who confirmed the send in that app.
+  // The app's name is the one it registered: shown as text, never as the headline.
+  let through = "";
+  if (s.idp_actor && email) {
+    const app = s.idp_actor.name || s.idp_actor.sub;
+    through =
+      preparer && isOurs(s.idp_issuer, trust)
+        ? t("prepared_through", { member: email, app })
+        : t("acting_through", { app, provider: providerName(s.idp_issuer, trust) });
+  }
 
-  const tags = [];
-  tags.push(s.valid ? { text: t("tag_valid"), kind: "ok" } : { text: t("tag_not_valid"), kind: "bad" });
+  const status = revisionStatus(s, report);
+  const tags = [statusTag(status)];
   if (s.level) {
     const ours = (s.basis || []).some((b) => isOurs(b.issuer, trust));
     const via = ours ? ` · ${t("via_service", { service: "Sovrasign" })}` : "";
@@ -383,7 +479,8 @@ export function revisionView(s, report, trust) {
     : s.idp_email || s.idp_issuer
       ? [t("id_stated", { email: s.idp_email || t("id_an_address"), provider: providerName(s.idp_issuer, trust) })]
       : [];
-  const method = [...new Set((s.basis || []).map((b) => methodText(b, trust)).filter(Boolean))].join(", ");
+  const method =
+    [...new Set((s.basis || []).map((b) => methodText(b, trust)).filter(Boolean))].join(", ") || statedMethod(s, trust);
   const why = s.identity_trust && s.identity_trust !== "trusted" ? trustWhy(s.identity_trust) : "";
 
   // Time.
@@ -420,8 +517,10 @@ export function revisionView(s, report, trust) {
     role,
     who,
     label,
+    through,
     email,
     valid: !!s.valid,
+    status,
     tags,
     method,
     identity,
@@ -432,7 +531,10 @@ export function revisionView(s, report, trust) {
     consent,
     consentSha: s.esign_consent?.sha256 || "",
     code: s.signature_code ? `Sig ${s.signature_code}` : "",
-    detail: s.detail || "",
+    // The engine's own line. For a Not confirmed signature it only says "identity verified as …"
+    // (the token checks out against the keys it carries, not against this trust list), which
+    // reads against "Unverified identity": left out. A failure keeps it.
+    detail: status === "unconfirmed" ? "" : s.detail || "",
   };
 }
 
@@ -493,4 +595,90 @@ export function documentsView(report) {
       sha256: d.source_digest || "",
     };
   });
+}
+
+/**
+ * The three facts under the verdict, as the page lays them out: [{kind, label, value, sub}], where
+ * kind is ok | warn | bad | date | info | help (the fact's mark). A changed copy gets "Changed after
+ * signing", who signed only when signatures still cover it, and what to do instead of a time.
+ */
+export function factsView(report) {
+  const all = revisions(report);
+  const facts = [];
+  const intact = !!report.integrity_ok;
+  facts.push(
+    intact
+      ? { kind: "ok", label: t("fact_document"), value: t("fact_unchanged"), sub: "" }
+      : { kind: "bad", label: t("fact_document"), value: t("fact_changed"), sub: t("fact_changed_sub") },
+  );
+  const slots = ((report.envelope || {}).signers || []).length;
+  const signed = (report.signatures || []).filter((s) => s.kind === "signed").length;
+  if (!all.length) {
+    facts.push({ kind: "info", label: t("fact_signers"), value: t("fact_not_shown"), sub: intact ? "" : t("fact_not_shown_sub") });
+  } else if (report.declined) {
+    facts.push({ kind: "bad", label: t("fact_signers"), value: t("fact_declined"), sub: "" });
+  } else {
+    const total = Math.max(slots, signed);
+    facts.push({ kind: report.complete ? "ok" : "warn", label: t("fact_signers"), value: t("fact_signed", { signed, total }), sub: "" });
+  }
+  if (!intact) {
+    facts.push({ kind: "help", label: t("fact_todo"), value: t("fact_todo_main"), sub: t("fact_todo_sub") });
+    return facts;
+  }
+  const last = all[all.length - 1];
+  const e = last?.existed_before;
+  facts.push(
+    e
+      ? { kind: "date", label: t("fact_sealed"), value: fmtTime(e.time, { withUtc: false }), sub: "" }
+      : { kind: "info", label: t("fact_sealed"), value: t("fact_not_sealed"), sub: "" },
+  );
+  return facts;
+}
+
+/**
+ * The signers table: one row per person, in signing order. The sender who also signed is one row
+ * ("Sent, then signed"), matched by the address the engine verified. The name comes first only when
+ * the address under it is verified; where it came from stays in the technical details.
+ * [{name, who, did, method, valid, alerts}]
+ */
+export function signerRows(report, trust) {
+  const rows = [];
+  for (const s of revisions(report)) {
+    const v = revisionView(s, report, trust);
+    const env = report.envelope || {};
+    const slot = (env.signers || []).find((x) => x.id === s.signer_id);
+    // A name that carries an address could pass for a verified one: such a name is left out.
+    const typed = (s.kind === "prepared" ? env.created_by : slot?.name) || "";
+    const given = typed.includes("@") ? "" : typed;
+    const did = s.kind === "prepared" ? "sent" : s.kind === "declined" ? "declined" : "signed";
+    const alerts = revisionCard(v).alerts;
+    const prev = rows.find((r) => r.email && r.email === v.email && r.did === "sent" && did === "signed");
+    if (prev) {
+      prev.did = "sent_signed";
+      prev.valid = prev.valid && v.valid;
+      prev.status = worse(prev.status, v.status);
+      prev.method = [...new Set([prev.method, v.method].filter(Boolean).flatMap((m) => m.split(", ")))].join(", ");
+      prev.alerts.push(...alerts.filter((a) => !prev.alerts.includes(a)));
+      if (!prev.name && v.email && given && given !== v.email) prev.name = given;
+      continue;
+    }
+    rows.push({ email: v.email, name: v.email && given && given !== v.email ? given : "", who: v.who, did, method: v.method, valid: v.valid, status: v.status, alerts });
+  }
+  return rows.map((r) => ({ ...r, did: t(`did_${r.did}`) }));
+}
+
+const RANK = { valid: 0, unconfirmed: 1, invalid: 2 };
+const worse = (a, b) => (RANK[b] > RANK[a] ? b : a);
+
+const AUDIT_ACTIONS = new Set(["prepared", "signed", "declined"]);
+
+/** One line of the activity the service recorded in the document: {time, what, who, detail}. */
+export function auditView(e) {
+  const action = String(e.action || "");
+  return {
+    time: fmtTime(e.at, { seconds: true }),
+    what: AUDIT_ACTIONS.has(action) ? t(`au_${action}`) : action,
+    who: e.actor_name || "",
+    detail: e.details || "",
+  };
 }

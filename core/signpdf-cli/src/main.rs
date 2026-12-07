@@ -3,6 +3,8 @@
 //! This CLI is the headless wrapper called out in Phase 1 of the implementation plan. It
 //! is intended for automated testing and as a free, offline standalone verifier.
 
+mod mcp;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -221,6 +223,11 @@ enum Cmd {
         /// Emit the full machine-readable report as JSON.
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        trust: TrustArgs,
+    },
+    /// Run a local MCP server on stdin and stdout so an AI app can check signed PDFs on this computer. It makes no network calls.
+    Mcp {
         #[command(flatten)]
         trust: TrustArgs,
     },
@@ -844,6 +851,11 @@ fn run(cli: Cli) -> Result<()> {
             issuer,
         } => cmd_login(&oidc, client_id, issuer),
         Cmd::Verify { input, json, trust } => cmd_verify(&input, json, &trust.load()?),
+        Cmd::Mcp { trust } => mcp::serve(
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+            &trust.load()?,
+        ),
         Cmd::Certificate { input, out, trust } => {
             let pdf = fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
             let cert = completion_certificate(&pdf, &trust.load()?)?;
@@ -2646,6 +2658,15 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
                 },
                 4,
             ),
+            // From schema version 13: Bob attaches his purchase order (a file embedded in his
+            // revision; the field shows its name).
+            on_page(
+                Field {
+                    label: Some("Purchase order".into()),
+                    ..demo_field("bob-files", "s2", FieldType::Attachment, 480.0)
+                },
+                4,
+            ),
         ],
         policy: Policy {
             signing_order: SigningOrder::Parallel,
@@ -2672,6 +2693,12 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
     // Bob chooses three letters for his initials (signer-v1); Alice keeps the letters of her
     // name, which the engine offers by default.
     bob_req.initials = Some("BvB".into());
+    bob_req.attachments = vec![signpdf_core::attachments::AttachmentUpload {
+        field_id: "bob-files".into(),
+        name: "PO-2026-118.pdf".into(),
+        media_type: "application/pdf".into(),
+        data: demo_pdf("Purchase order PO-2026-118", 1, (595, 842)),
+    }];
     let after_bob = sign_with(&prepared, &bob_key, &bob_req, Some(tsa))?;
     let alice_key = KeyPair::generate();
     let alice_dev = mint_dev_identity(&alice_key, &sha256_hex(&after_bob), alice_email, false)?;
