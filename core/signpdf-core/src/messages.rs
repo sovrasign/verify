@@ -218,6 +218,54 @@ catalogue! {
         "The identity does not meet the level the signer's slot requires.");
     IDENTITY_NOT_TRUSTED = ("identity_not_trusted", Error,
         "An identity is not trusted by this verifier.");
+    IDENTITY_UNKNOWN_ATTESTOR = ("identity_unknown_attestor", Error,
+        "The service that recorded the confirmation at opening is not one this verifier trusts.");
+
+    // ---- Verification: schema 14 bindings and allowed changes ----------------------------------
+    RECIPIENT_PIN_MISMATCH = ("recipient_pin_mismatch", Error,
+        "The signer's account is not the one the sender named for this signer.");
+    INCREMENT_NOT_ALLOWED = ("increment_not_allowed", Error,
+        "A signer's revision changed more than the signer's own answers and signature.");
+    BINDING_UNKNOWN_MODE = ("binding_unknown_mode", Error,
+        "A signature names a way of confirming the signer that this verifier does not know.");
+    OPENING_SCHEMA = ("opening_schema", Error,
+        "A signature confirmed at opening is in a document not prepared for it.");
+    OPENING_NOT_ALLOWED = ("opening_not_allowed", Error,
+        "This signer had to confirm again when signing, but the signature was confirmed at opening.");
+    OPENING_MALFORMED = ("opening_malformed", Error,
+        "The record of a confirmation at opening is malformed.");
+    OPENING_CONTEXT_MISMATCH = ("opening_context_mismatch", Error,
+        "A confirmation at opening was made for another document, signer, key or service.");
+    OPENING_NO_SIGNATURE_TIMESTAMP = ("opening_no_signature_timestamp", Error,
+        "A signature confirmed at opening has no signature timestamp.");
+    OPENING_TIMESTAMP_INVALID = ("opening_timestamp_invalid", Error,
+        "The timestamp of a signature confirmed at opening is not valid.");
+    OPENING_MANIFEST_INVALID = ("opening_manifest_invalid", Error,
+        "The service's authorization for a signature confirmed at opening does not verify.");
+    OPENING_IDENTITY_MISMATCH = ("opening_identity_mismatch", Error,
+        "The sign-in recorded at opening is not the one the service authorized.");
+    OPENING_NONCE = ("opening_nonce", Error,
+        "The sign-in at opening was not made for this signer's key and challenge.");
+    OPENING_AUDIENCE = ("opening_audience", Error,
+        "The sign-in at opening was made for another application.");
+    OPENING_AUTH_TIME = ("opening_auth_time", Error,
+        "The sign-in at opening does not show when the person signed in, or shows it wrongly.");
+    OPENING_TOKEN_INVALID = ("opening_token_invalid", Error,
+        "The sign-in at opening is not valid.");
+    OPENING_EXCHANGE_MISMATCH = ("opening_exchange_mismatch", Error,
+        "The service's record of the confirmation at opening does not match the sign-in.");
+    OPENING_RECIPIENT = ("opening_recipient", Error,
+        "The account confirmed at opening is not the invited signer.");
+    OPENING_WINDOW = ("opening_window", Error,
+        "A signature confirmed at opening was made outside its time limits.");
+    OPENING_MANIFEST_MISMATCH = ("opening_manifest_mismatch", Error,
+        "The service's authorization does not match the signature.");
+    OPENING_INTENT_CHANGED = ("opening_intent_changed", Error,
+        "The signature does not match what the signer reviewed.");
+    OPENING_INCREMENT_NOT_ALLOWED = ("opening_increment_not_allowed", Error,
+        "A signature confirmed at opening changed more than the signer's own answers and signature.");
+    OPENING_REUSED = ("opening_reused", Error,
+        "A confirmation at opening was used for more than one signature.");
 
     // ---- Verification: warnings ---------------------------------------------------------------
     ALGORITHM_ACCEPTED_BY_TIMESTAMP = ("algorithm_accepted_by_timestamp", Warning,
@@ -322,6 +370,7 @@ pub fn identity_code(trust: &str) -> &'static MessageCode {
         "distrusted-key" => IDENTITY_DISTRUSTED_KEY,
         "algorithm-not-accepted" => IDENTITY_ALGORITHM_NOT_ACCEPTED,
         "insufficient-level" => IDENTITY_INSUFFICIENT_LEVEL,
+        "unknown-attestor" => IDENTITY_UNKNOWN_ATTESTOR,
         _ => IDENTITY_NOT_TRUSTED,
     }
 }

@@ -388,6 +388,10 @@ function renderRevision(s) {
   if (s.idp_email) {
     li.append(el("div", t("identity", { email: s.idp_email, provider: I18N.providerName(s.idp_issuer, trust) })));
   }
+  // When the signer confirmed who they are (envelope schema 14): at signing, or when they opened
+  // the document; next to the identity, because the level says how strongly and this line when.
+  const binding = bindingText(s);
+  if (binding) li.append(el("div", binding.text, binding.positive ? undefined : "muted"));
   // Someone acted for that person (the token's RFC 8693 `act`): the app, as the provider states
   // it. The app's name is the name it registered with the provider: text, never markup.
   if (s.idp_actor) {
@@ -428,6 +432,42 @@ function renderRevision(s) {
   if (s.timestamp) li.append(el("div", t("timestamp", { text: timestampText(s.timestamp) }), "muted"));
   if (s.detail) li.append(el("div", s.detail, s.valid ? "muted" : "problems"));
   return li;
+}
+
+// The binding line of a revision, or null (older documents, the preparer, an unknown mode,
+// which the engine already reports as a problem). An opening-v1 signature reads as confirmed only
+// when the engine gave its times, which it does only when every check passed under trusted time.
+function bindingText(s) {
+  const b = s.binding;
+  if (!b || !b.mode) return null;
+  if (b.mode === "document") return { text: t("binding_document"), positive: true };
+  if (b.mode !== "opening-v1") return null;
+  if (s.valid && b.confirmed_at && b.timestamped_at) {
+    const n = b.minutes_between || 0;
+    let delta;
+    if (b.timing === "within-clock-tolerance") delta = t("binding_clock_tolerance");
+    else if (n >= 2) delta = t("binding_minutes", { n });
+    else if (n === 1) delta = t("binding_one_minute");
+    else delta = t("binding_under_minute");
+    const text = t("binding_opening", {
+      provider: I18N.providerName(b.confirmed_with, trust),
+      attestor: attestorName(b.attestor),
+      confirmed: b.confirmed_at,
+      stamped: b.timestamped_at,
+      delta,
+    });
+    return { text, positive: true };
+  }
+  let why = t("binding_why_checks");
+  if (s.valid && b.attestor_trust && b.attestor_trust !== "trusted") why = t("binding_why_attestor");
+  else if (s.valid && b.time_trust === "no-trusted-time") why = t("binding_why_time");
+  return { text: t("binding_withheld", { why }), positive: false };
+}
+
+// The name the trust store gives a recording service, else its id.
+function attestorName(id) {
+  const entry = ((trust && trust.attestors) || []).find((a) => a.id === id);
+  return (entry && entry.name) || id || "?";
 }
 
 // Which trusted timestamp bounds a revision, and from which authority.

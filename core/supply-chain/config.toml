@@ -358,7 +358,7 @@ criteria = "safe-to-deploy"
 [[exemptions.serde_json]]
 version = "1.0.150"
 criteria = "safe-to-deploy"
-notes = "Baseline (critical, not yet audited): 23,000 lines (12 unsafe sites in the number and string fast paths) by a publisher that Mozilla, ISRG and others trust; reads envelope JSON and ID tokens. The engine refuses oversize JSON before parsing and fuzzes envelope_json and id_token. Review the unsafe sites or import an audit."
+notes = "Baseline (critical, not yet audited): 23,000 lines (12 unsafe sites in the number and string fast paths) by a publisher that Mozilla, ISRG and others trust; reads envelope JSON and ID tokens. The engine refuses oversize JSON before parsing and fuzzes envelope_json and id_token. Review the unsafe sites or import an audit. 1.0.150 stays exempted as the base of the imported 1.0.150 -> 1.0.157 delta (Mozilla, via glean); the engine builds 1.0.157, which fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650."
 
 [[exemptions.serdect]]
 version = "0.4.3"

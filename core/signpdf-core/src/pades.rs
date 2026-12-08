@@ -36,7 +36,7 @@ use der::asn1::OctetString;
 use der::{Decode, Encode, SliceReader};
 use lopdf::{Dictionary, Document, Object, ObjectId, StringFormat};
 use p256::ecdsa::signature::Verifier;
-use p256::ecdsa::{DerSignature, SigningKey, VerifyingKey};
+use p256::ecdsa::{DerSignature, VerifyingKey};
 use sha2::{Digest, Sha256};
 
 use crate::digest::{absorb, DocumentDigests};
@@ -443,12 +443,50 @@ pub(crate) fn load_for_inspection(pdf: &[u8], images: ImageBytes) -> lopdf::Resu
     Document::load_mem_with_options(pdf, lopdf::LoadOptions::with_filter(f)).map(Inspected)
 }
 
+thread_local! {
+    /// The `/Contents` size a rebuild reserves: the revision's own ([`with_contents_hex_len`]).
+    static CONTENTS_HEX_LEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` reserving `hex_len` characters for `/Contents`, as the revision being rebuilt did
+/// (`opening_flow::rebuild_check`). The size is otherwise taken from a trial signature, and a
+/// rebuild's trial is not the signing's: its host key hands out placeholders for the certificate
+/// and the CMS, which are shorter than real signatures, so the rounding can differ.
+pub(crate) fn with_contents_hex_len<R>(hex_len: usize, f: impl FnOnce() -> R) -> R {
+    let saved = CONTENTS_HEX_LEN.with(|c| c.replace(Some(hex_len)));
+    let out = f();
+    CONTENTS_HEX_LEN.with(|c| c.set(saved));
+    out
+}
+
+/// Whether the engine reserves `/Contents` of `hex_len` characters: a whole number of rounding
+/// steps, at most the room for a signature timestamp.
+pub(crate) fn is_reserved_contents_hex_len(hex_len: usize) -> bool {
+    hex_len > 0
+        && hex_len <= CONTENTS_HEX_LEN_TIMESTAMPED
+        && hex_len.is_multiple_of(CONTENTS_ROUND_HEX)
+}
+
 #[cfg(any(test, feature = "test-issuer"))]
 thread_local! {
     /// Objects a modified signing client writes into its own revision, under the signature
     /// ([`crate::workflow::testing::sign_with_extra_objects`]). Empty except in that call.
     pub(crate) static EXTRA_OBJECTS: std::cell::RefCell<Vec<(u32, Vec<u8>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Run `f` without the objects a test's modified client adds (the verifier's rebuilding of an
+/// earlier revision, inside that client's own integrity check, writes what the engine writes).
+pub(crate) fn without_extra_objects<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(any(test, feature = "test-issuer"))]
+    {
+        let saved = EXTRA_OBJECTS.with(|e| std::mem::take(&mut *e.borrow_mut()));
+        let out = f();
+        EXTRA_OBJECTS.with(|e| *e.borrow_mut() = saved);
+        out
+    }
+    #[cfg(not(any(test, feature = "test-issuer")))]
+    f()
 }
 
 /// What [`load_for_inspection`] does to each object lopdf reads: the bytes of an image XObject
@@ -809,7 +847,9 @@ pub fn pades_sign_increment(
     drop(doc);
 
     // Build the incremental update.
-    let contents_hex_len = if opts.timestamper.is_some() || opts.reserve_timestamp {
+    let contents_hex_len = if let Some(n) = CONTENTS_HEX_LEN.with(|c| c.get()) {
+        n
+    } else if opts.timestamper.is_some() || opts.reserve_timestamp {
         CONTENTS_HEX_LEN_TIMESTAMPED
     } else {
         reserved_contents_hex(build_cms(signer, &cert, &[0; 32])?.len())
@@ -1626,10 +1666,9 @@ fn self_signed_cert(
     common_name: &str,
     organization: &str,
 ) -> Result<Certificate> {
-    let signing: &SigningKey = signer.signing_key();
-    let spki = SubjectPublicKeyInfoOwned::from_key(signing.verifying_key())
+    let spki = SubjectPublicKeyInfoOwned::from_key(&signer.verifying_key())
         .map_err(|e| pades(format!("spki: {e}")))?;
-    let serial = SerialNumber::from(rand_serial());
+    let serial = SerialNumber::from(certificate_serial(signer));
     // From the engine's clock rather than `Validity::from_now`, which reads `SystemTime` (absent
     // on wasm32-unknown-unknown). Whole seconds; the certificate profile picks the encoding when
     // it is written, as it does for `from_now`.
@@ -1652,8 +1691,30 @@ fn self_signed_cert(
     let builder = CertificateBuilder::new(SelfSignedLeaf(subject), serial, validity, spki)
         .map_err(|e| pades(format!("cert builder: {e}")))?;
     builder
-        .build::<_, DerSignature>(signing)
+        .build::<_, DerSignature>(&crate::crypto::BuilderSigner {
+            key: signer,
+            dependent: false,
+        })
         .map_err(|e| pades(format!("cert sign: {e}")))
+}
+
+/// The one-time certificate's serial number: random, except while a signing operation has frozen
+/// the clock ([`crate::util::frozen`], envelope schema 14), where it is derived from the key and
+/// that time so the same inputs give the same certificate.
+fn certificate_serial(signer: &KeyPair) -> u64 {
+    match crate::util::frozen_now() {
+        Some(t) => {
+            let mut h = Sha256::new();
+            h.update(b"signpdf-certificate-serial-v1");
+            h.update(signer.public_sec1());
+            h.update(t.to_be_bytes());
+            let d = h.finalize();
+            let mut bytes = [0u8; 8];
+            bytes.copy_from_slice(&d[..8]);
+            (u64::from_le_bytes(bytes) >> 1) | 1
+        }
+        None => rand_serial(),
+    }
 }
 
 /// Certificate profile for a self-signed end-entity certificate: issuer = subject, and the
@@ -1737,7 +1798,10 @@ pub(crate) fn signing_certificate_v2(cert: &Certificate) -> Result<x509_cert::at
 }
 
 fn build_cms(signer: &KeyPair, cert: &Certificate, digest: &[u8]) -> Result<Vec<u8>> {
-    let signing: &SigningKey = signer.signing_key();
+    let signing = crate::crypto::BuilderSigner {
+        key: signer,
+        dependent: true,
+    };
     let sha256_alg = AlgorithmIdentifierOwned {
         oid: const_oid::db::rfc5912::ID_SHA_256,
         parameters: None,
@@ -1760,7 +1824,7 @@ fn build_cms(signer: &KeyPair, cert: &Certificate, digest: &[u8]) -> Result<Vec<
         .map_err(|e| pades(format!("digest alg: {e}")))?
         .add_certificate(CertificateChoices::Certificate(cert.clone()))
         .map_err(|e| pades(format!("add cert: {e}")))?
-        .add_signer_info::<SigningKey, DerSignature>(signer_info, signing)
+        .add_signer_info::<crate::crypto::BuilderSigner<'_>, DerSignature>(signer_info, &signing)
         .map_err(|e| pades(format!("add signer: {e}")))?
         .build()
         .map_err(|e| pades(format!("build signed data: {e}")))?;
@@ -3049,6 +3113,9 @@ pub struct AddedFile {
     /// The envelope's own embedding has varied between builds, so only attachments are held to
     /// it.
     pub shape_problems: Vec<String>,
+    /// The file's bytes as read back (inflated); empty when they cannot be read. The signer
+    /// revision check of version 14 rebuilds the revision from them.
+    pub bytes: Vec<u8>,
 }
 
 /// The files a revision added: every new file specification, with the embedded file it holds,
@@ -3117,6 +3184,7 @@ fn added_files(old: &Document, new: &Document) -> (Vec<AddedFile>, Vec<String>) 
             sha256: None,
             size: 0,
             shape_problems: shape,
+            bytes: Vec::new(),
         };
         if let Some(stream) = stream {
             file.media_type = match stream.dict.get(b"Subtype") {
@@ -3150,6 +3218,7 @@ fn added_files(old: &Document, new: &Document) -> (Vec<AddedFile>, Vec<String>) 
                     }
                     file.sha256 = Some(crate::crypto::sha256_hex(&bytes));
                     file.size = size;
+                    file.bytes = bytes.to_vec();
                 }
                 Err(e) => file
                     .shape_problems
@@ -5219,6 +5288,31 @@ fn pdf_text_string(s: &str) -> String {
     }
     out.push('>');
     out
+}
+
+/// The `/Reason` of the signature dictionary whose `/ByteRange` is `byte_range` in `pdf`, decoded
+/// ([`decode_text_string`]); `None` when it has none. Parsed without the bytes of large images,
+/// like every other parse in a verification, so a large document is not held twice.
+pub(crate) fn signature_reason(pdf: &[u8], byte_range: [i64; 4]) -> Result<Option<String>> {
+    let doc = load_for_inspection(pdf, ImageBytes::Drop)
+        .map_err(|e| SignPdfError::Pades(e.to_string()))?;
+    for obj in doc.objects.values() {
+        let Object::Dictionary(d) = obj else { continue };
+        let Ok(Object::Array(range)) = d.get(b"ByteRange") else {
+            continue;
+        };
+        let range: Vec<i64> = range.iter().filter_map(|o| o.as_i64().ok()).collect();
+        if range.as_slice() != byte_range {
+            continue;
+        }
+        return Ok(match d.get(b"Reason") {
+            Ok(Object::String(s, _)) => Some(decode_text_string(s)),
+            _ => None,
+        });
+    }
+    Err(SignPdfError::Pades(
+        "no signature dictionary has this /ByteRange".into(),
+    ))
 }
 
 /// The text of a PDF string object: UTF-16BE when it starts with that byte-order mark (see

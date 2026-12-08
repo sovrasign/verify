@@ -272,6 +272,34 @@ is attacker-controlled data: without this anchor anyone could mint a key, sign a
 validity window, or its issuer requires trusted time (§3), trusted time evidence must also place
 the signature inside the window (§4, "Trusted time for key windows").
 
+**Confirmed at opening** (schema version 14, `spec/envelope-format.md` §5.4). From version 14 a
+signer record names its binding mode. `document` (no `binding` member) is the rule above: the
+token's `nonce` binds the revision key to the bytes being signed. `opening-v1` is for a signer
+who signed in when they opened the link, before the page knew the document: the token's `nonce`
+binds the revision key K to the tenant, envelope, slot and a one-time challenge, and the
+service that recorded the sign-in (the **attestor**) signs a manifest over the identity, the
+exact document the signer saw and what they did with it (the intent digest: the action, their
+values, their files with the names shown, their adopted drawing, the decline reason). The
+verifier first runs every check of a signer revision above, in both modes: the CMS signer is
+K, and in `opening-v1` the revision must carry a signature timestamp over K's signature. Then
+it runs the binding checks, clock-free ones first (terms, slot, strict decoding, context,
+manifest literals and digests, nonce, the exchange record's mirrors of the token, the pin,
+reuse of the challenge), then the token under the issuer's pinned key and the one client
+registered for it (`nbf` at or before the signing time S, a required and recent `auth_time`,
+the passkey and email-code `amr` profiles), the attestor's evidence key (its own trust-store
+entry, `attestors`), and last the time rule `finish_authorized_at − 60 ≤ S ≤ grant_expires_at`
+with `grant_expires_at = min(finish_authorized_at + 300, window_start + 1800, exp − 60)`. An
+integrity failure is never hidden behind a trust failure; the identity is positive only when
+every check passes under a trusted S. Without trusted S the identity is `no-trusted-time`; an
+attestor the verifier does not trust is `unknown-attestor`; neither is an integrity failure.
+
+**The closed set** (schema version 14, both modes). The verifier rebuilds each signer revision
+with the engine's own writer from the previous revision and the record (values, files, drawing,
+time, token, binding, audit entry, `/Reason`, recorded signatures) and requires the same bytes
+outside the signature's `/Contents`. Anything else (an extra object, another annotation, a
+changed content stream, an action, a changed service link) fails the revision:
+`opening_increment_not_allowed` in `opening-v1`, `increment_not_allowed` in `document` mode.
+
 ## 3. Trust anchors (`TrustStore`)
 
 ```json
@@ -627,6 +655,13 @@ zone's date).
   `hd` must equal it. For Entra the slot must also pin `required_tenant`, because Entra does not
   verify the `email` domain.
 - `required_subject` pins a slot to one stable account (`sub`).
+- **`pin`** (schema version 14): the provider account (`{iss, sub}`) the sender named for the
+  slot. It holds in both binding modes and decides alone: a token with another issuer or subject
+  fails (`recipient_pin_mismatch` in `document` mode, `opening_recipient` in `opening-v1`), and
+  `required_email` and `required_domain` are not applied, because the account's address may
+  change. A verified email is still required. `confirm_at_signing` (version 14) makes the slot
+  refuse `opening-v1`, as do levels above L3 and the methods `phone`, `id-document` and
+  `qualified`, which need a fresh check at signing.
 - Verification reports *weak* slot policies, such as no issuer restriction or nothing pinned
   about who may sign, as warnings.
 
@@ -699,6 +734,12 @@ finding codes a verifier must give it (`core/signpdf-core/tests/attack/`, checke
 | A token from an email-code provider's key counted with no independent time at all | `requires_trusted_time`: `no-trusted-time` until a trusted timestamp covers the signature | `trusted_time::an_issuer_that_requires_trusted_time_is_trusted_once_the_envelope_is_stamped` |
 | A key window widened by the document (members added to the archived JWK) or by merging another store | windows come from the trust store only; merging only narrows | `trusted_time::a_key_window_is_the_trust_store_s_never_the_document_s`, `trust::tests::merging_narrows_windows_and_never_widens_them` |
 | An untrusted timestamp passed off as the "existed before" time | only trusted timestamps count | `trusted_time::an_untrusted_timestamp_is_no_evidence` |
+| A sign-in at opening replayed for another tenant, envelope, slot or key (schema 14) | the `nonce` hashes all four and a one-time challenge; the manifest and the exchange record must name the same | `opening_binding::check_4_a_proof_from_another_tenant_or_key_fails`, `…check_8_wrong_nonce_audience_or_auth_time_fail` |
+| A token for another application, an old sign-in or a token not yet valid, used at opening | exactly one audience, the client registered for the issuer; `auth_time` required and recent; `nbf` at or before the trusted signing time | `opening_binding::check_8_wrong_nonce_audience_or_auth_time_fail`, `…check_8_a_token_not_yet_valid_at_s_fails` |
+| The service's authorization reused, stretched or forged | manifest under a pinned attestor key, one challenge per record, the grant formula exact, S inside the grant | `opening_binding::check_6_a_manifest_by_an_untrusted_key_is_not_trusted`, `…check_11_the_time_boundaries`, `…check_15_a_reused_challenge_fails` |
+| What is signed differs from what the signer reviewed (a value, a file, the action, the place of a value) | the intent digest is rebuilt from the document and must equal the manifest's | `opening_binding::check_14_a_changed_value_fails_the_intent`, `…check_14_the_same_value_at_another_place_fails`, `…check_12_a_manifest_for_another_action_fails` |
+| Anything added to a signer's revision beyond what the engine writes (schema 14, both modes) | the revision is rebuilt and compared byte for byte outside `/Contents` | `opening_binding::check_14_an_increment_outside_the_closed_set_fails_in_both_modes` |
+| The right email on another account (a recycled or re-registered address) | the slot's `pin` (`iss`, `sub`) decides in both modes | `opening_binding::check_10_the_pin_decides_in_both_modes` |
 | Browser-launch command injection (Windows) | `rundll32 url.dll,FileProtocolHandler`, http(s) only | `signpdf-auth` `only_http_urls_are_launched` |
 
 ## 7. Residual risks and limits
@@ -815,6 +856,17 @@ finding codes a verifier must give it (`core/signpdf-core/tests/attack/`, checke
   where revisions are compared. No check reads image bytes; the review of this filter, its
   findings and its tests are in [`SECURITY_REVIEW_LOAD_FILTER.md`](SECURITY_REVIEW_LOAD_FILTER.md).
 
+- **Confirmed at opening (schema 14).** The revision key K lives in the signer's browser for up
+  to 30 minutes after the sign-in (the grant ends earlier: five minutes after the last activity,
+  and a minute before the token expires). Non-extractable only stops the raw private key from
+  being exported: a script on the signing origin, or a compromised browser or device, can still
+  use or copy the key handle while the grant lasts, and a manifest already issued stays valid
+  for an offline verifier whatever the service revokes later. The attestor is trusted for what
+  it records (that the browser held K and that the signer chose to act); a verifier that does
+  not list the attestor gives no positive identity for such a record. The confirmation time A is
+  the attestor's record, not an independent clock; only S comes from a trusted timestamp, and
+  the report says so.
+
 ## 8. Envelope schema versions
 
 The envelope carries a `schema_version`. Browsers, servers and native apps may run different
@@ -835,7 +887,8 @@ verifiable for as long as anyone keeps it. The engine's rules are in
 | 10 | from 14 November 2026 | experimental, verified and signed (documents on hosted services that ran it keep their framed `Signed by:` signature boxes and verify): version 9 with the optional `stamp`: the word and colour (`yellow` or `green`) of the document-ID stamp, chosen by the preparing host and part of the prepared terms; the verifier redraws the stamp from it (`spec/envelope-format.md` §4.7) |
 | 11 | from 14 November 2026 | experimental, verified and signed (documents on hosted services that ran it keep their initials from the slot's name, `name-v1`, and verify): the JSON of version 10; the signature box shows the drawing (or the email) large with `Sig <code> · <time> · via <Provider>` and the email in one small row under it, and the document-ID stamp's box is measured from Helvetica's widths (`spec/envelope-format.md` §4.7, §4.8) |
 | 12 | from 20 November 2026 | experimental, verified and signed: version 11 whose `initials_rule` is `signer-v1`: each signer chooses their initials (1 to 3 letters), their signature record keeps them (`initials`) and the verifier checks every initials stamp against that record (`spec/envelope-format.md` §4.6) |
-| 13 | from 7 December 2026 | experimental, written by prepare (`SCHEMA_VERSION` = 13): version 12 with attachment fields: the signer's files are embedded in their revision, and the field's value lists each one's name, type, size and SHA-256; versions before 13 refuse an attachment field (`spec/envelope-format.md` §4.4, §7.3) |
+| 13 | from 7 December 2026 | experimental, verified and signed: version 12 with attachment fields: the signer's files are embedded in their revision, and the field's value lists each one's name, type, size and SHA-256; versions before 13 refuse an attachment field (`spec/envelope-format.md` §4.4, §7.3) |
+| 14 | from 7 December 2026 | experimental, written by prepare (`SCHEMA_VERSION` = 14): version 13 with the `opening` terms, the slot's `pin` and `confirm_at_signing`, and the records' `binding` (`document`, or `opening-v1`: confirmed at opening, §2); the record payload `v3` names the binding; every signer revision is held to the closed set in both modes; versions before 14 refuse all of these (`spec/envelope-format.md` §5.3, §5.4, §6.1, §7.3) |
 | newer | a later build | refused with "unsupported version" (see below) |
 
 **Experimental until the first hosted release.** No document written before that release

@@ -1,9 +1,9 @@
 # SignPDF envelope format
 
 **Status:** experimental until the first hosted release (§13.1); open items in §14.
-**Envelope schema version:** 13 (the newest this specification describes).
+**Envelope schema version:** 14 (the newest this specification describes).
 **Oldest supported version:** 3.
-**Specification revision:** 13.0 (2026-12-07).
+**Specification revision:** 14.0 (2026-12-07).
 **Licence:** this text is licensed under CC BY 4.0 (`LICENSES/CC-BY-4.0.txt`); the test vectors
 it refers to are CC0 (`LICENSES/CC0-1.0.txt`).
 **Copyright:** 2026 Sovrasign LLC and contributors.
@@ -163,9 +163,10 @@ timestamp; their record's `signed_prefix_len` then includes it.
 
 ## 4. The envelope
 
-### 4.1 Members (schema version 13)
+### 4.1 Members (schema version 14)
 
-Version 13 has the members of version 12, with attachment fields (§4.4, §7.3). Version 12 has the members of version 11, with the initials rule `signer-v1` and the signature
+Version 14 has the members of version 13, with the prepared `opening` terms, the slot policy's
+`pin` and `confirm_at_signing` (§5.3) and the records' `binding` (§5.4, §6.1). Version 13 has the members of version 12, with attachment fields (§4.4, §7.3). Version 12 has the members of version 11, with the initials rule `signer-v1` and the signature
 record's `initials` (§4.6, §6.1). Version 11 has the members of version 10; it changes only what
 the engine draws (§4.8).
 
@@ -191,6 +192,7 @@ the engine draws (§4.8).
 | `service_link` | string | **no** | OPTIONAL `https` URL that opens the envelope in the service that sent it (§7.5) |
 | `verify_at` | string | yes | from version 7, OPTIONAL: a short verifier address (no scheme, 40 characters at most) the document-ID stamp draws as "Verify at …" |
 | `initials_rule` | string | yes | from version 9, REQUIRED: the rule that gives the letters stamped in a signer's further initials fields (§4.6): `name-v1` in versions 9 to 11, `signer-v1` from version 12, and no other value in either. Absent before version 9, where the email rule applies |
+| `opening` | object | yes | from version 14, OPTIONAL: the terms of confirming the signer at opening (§5.4): `tenant` and `attestor` (non-empty strings), `confirm_first` (boolean) and OPTIONAL `clients` (array of `{iss, client_id}`) |
 | `stamp` | object | yes | from version 10, OPTIONAL: the document-ID stamp's `word` (1 to 24 ASCII letters, digits and single spaces, starting and ending with a letter or digit) and `color` (`yellow` or `green`), chosen by the preparing host (§4.7). Absent (always, before version 10): the word `SignPDF Document` on yellow |
 
 A writer MUST NOT add members this table does not list for its version. A reader MUST decode a
@@ -201,7 +203,7 @@ silently dropped, because a dropped member would escape the comparison of prepar
 
 The prepared terms are: `schema_version`, `envelope_id`, `title`, every `created_*` member,
 `source_digest`, `source_len`, `documents`, `policy` (including `signature_timestamps`),
-`verify_at`, `initials_rule`, `stamp`, each slot's members except `status`, `public_key` and `fingerprint`, and each
+`verify_at`, `initials_rule`, `stamp`, `opening`, each slot's members except `status`, `public_key` and `fingerprint`, and each
 field's members except `value`. Revision 0 sets them; every later revision MUST carry them
 unchanged (`terms_changed`).
 
@@ -453,6 +455,101 @@ from the token and its own trust list, never from the envelope; an identity belo
 not valid (`identity_insufficient_level`). Version 3 envelopes carry `min_assurance` instead (`consumer` reads as
 L1, `enterprise` as L3) and a decoder MUST write it back as it was.
 
+From version 14 a policy MAY also carry `pin` (`{iss, sub}`: the provider account the sender
+named) and `confirm_at_signing` (boolean, default `false`). A pinned slot is filled only by a
+token whose `iss` and `sub` equal the pin, in both binding modes (`recipient_pin_mismatch` in
+`document` mode, `opening_recipient` in `opening-v1`); the pin then decides alone, and
+`required_email` and `required_domain` are not applied, because the account's address may have
+changed since. The token MUST still carry a verified email. An older version holding `pin`,
+`confirm_at_signing`, `opening` or a `binding` is refused as malformed.
+
+### 5.4 Confirmed at opening (`opening-v1`, version 14)
+
+From version 14 a signer revision is bound to its signer in one of two modes, named by the
+record's `binding` (§6.1). Without `binding` the mode is `document`: §5.2 applies unchanged. With
+`binding.mode` `opening-v1`, the signer signed in when they opened the link, before the
+document was known to the page, and the service recorded that sign-in; the token's `nonce` is
+then not over the document. A verifier MUST refuse any other `mode` (`binding_unknown_mode`).
+
+Notation: `lp(x)` is the 4-byte big-endian length of `x` followed by `x`; `u64(t)` is `t` as an
+8-byte big-endian integer; texts are UTF-8; digests are SHA-256, written as lowercase hex.
+
+**Who may use it.** The envelope's `opening` terms MUST be present with `confirm_first` true,
+`policy.signature_timestamps` MUST be `required` (`opening_schema`), and the slot MUST NOT ask
+for a fresh check at signing: no `confirm_at_signing`, no `min_level` above L3, no
+`required_methods` `phone`, `id-document` or `qualified` (`opening_not_allowed`).
+
+**The binding.** `binding` has exactly `mode`, `tenant` (equal to `opening.tenant`), `challenge`
+(base64url, 32 bytes), `challenge_expires_at` (RFC 3339 to the second, `Z`), `exchange`
+(base64url of the service's exchange record, kept byte for byte) and `manifest` (a compact JWS,
+`typ` `signpdf-opening+jws`, ES256, signed by the attestor's evidence key). Unknown, missing or
+duplicate members are refused (`opening_malformed`).
+
+**The nonce.** The record's `id_token` MUST carry
+
+```
+nonce = hex SHA-256( lp("signpdf/identity-binding") ‖ lp("opening-v1") ‖ lp(tenant)
+                     ‖ lp(envelope_id) ‖ lp(signer_id) ‖ lp(K) ‖ lp(challenge)
+                     ‖ u64(challenge_expires_at) )
+```
+
+where `K` is the record's 65-byte public key, which MUST be a valid uncompressed P-256 point
+(`opening_nonce`). The vectors are in `spec/vectors/opening-v1.json`, and a whole signed
+document with its trust list and verdict is in `spec/vectors/opening-v1-e2e/`.
+
+**The digests the manifest signs.** `identity_sha256` is SHA-256 of
+`lp("signpdf-opening-identity-v1") ‖ lp(id_token) ‖ lp(idp_jwk) ‖ lp(exchange bytes)`.
+`intent_sha256` is SHA-256 of `lp("signpdf-intent-v1") ‖ lp(tenant) ‖ lp(envelope_id) ‖
+lp(signer_id) ‖ lp(action) ‖ lp(base digest, 32 bytes) ‖ u32(n) ‖ n × (lp(field id) ‖ lp(value))
+‖ u32(m) ‖ m × (lp(field id) ‖ lp(displayed name) ‖ lp(file SHA-256, 32 bytes)) ‖
+lp(appearance digest) ‖ lp(decline reason)`, where `action` is `decline`, `approve` (a slot whose
+`role` is exactly `approver`) or `sign`; the values are the signer's fields that hold a value,
+in envelope order, except signature, initials and attachment fields; the attachments are the
+files of the signer's attachment fields, in the order their values list them; and the
+appearance digest is SHA-256 of `lp("signpdf-appearance-v1") ‖ lp(canonical JSON of the
+record's drawing, or empty)`, or 32 zero bytes for a decline. The base digest is the record's
+`doc_digest`. A verifier rebuilds every digest from the document itself.
+
+**The checks.** A verifier applies the checks below to an `opening-v1` revision after all the
+checks of §7.2, and reports a positive identity only when every one passes. The checks that need
+no clock come first, so that an integrity failure is never hidden behind a trust result:
+
+1. the terms and the slot allow the mode (above);
+2. the binding and the exchange record decode strictly, and name this tenant, envelope, slot,
+   key `K` and attestor (`opening_context_mismatch`);
+3. the revision carries a signature timestamp over its own CMS signature, made by key `K`
+   (`opening_no_signature_timestamp`, `opening_timestamp_invalid`);
+4. the manifest's literals hold (`v` 1, `mode`, the version-1 limits, the attested list) and its
+   digests equal those rebuilt from the record (`opening_manifest_mismatch`,
+   `opening_identity_mismatch`, `opening_intent_changed`);
+5. the token's `nonce` is the one above, and the exchange record's mirrors (`iss`, `sub`, `aud`,
+   `azp`, `email`, `iat`, `nbf`, `exp`, `auth_time`, `amr`) equal the token's
+   (`opening_nonce`, `opening_exchange_mismatch`);
+6. the token verifies under the issuer's pinned key (§9.1); its `aud` is exactly one client, the
+   one registered for the issuer (by the trust list's attestor entry, else by `opening.clients`;
+   a registration under Microsoft's `{tenantid}` issuer matches through the token's `tid`;
+   `opening_audience`; with an attestor the verifier does not list, the identity is untrusted
+   instead); `nbf`, when present, is at or before the signing time; `auth_time` is
+   present and no older than 30 days, and the email-code issuer's or a passkey's `amr` is the
+   one its profile names (`opening_auth_time`, `opening_token_invalid`);
+7. the signer is the invited one: the pin when the slot has one, else the slot's identity policy
+   (`opening_recipient`);
+8. the manifest's JWS verifies under a key the verifier's trust list holds for the prepared
+   attestor (§9.1 `attestors`); an unknown attestor is a trust result, `identity_unknown_attestor`,
+   not an integrity failure; a key that does not verify is `opening_manifest_invalid`;
+9. the times hold, with S the trusted signature timestamp's time: the challenge lasted at most
+   600 seconds and the exchange happened inside it; `window_start` is the token's `iat` (or
+   `min(iat, auth_time)` for the email-code issuer); the service's activity times are ordered and
+   at most 300 seconds apart; `grant_expires_at = min(finish_authorized_at + 300, window_start +
+   1800, exp − 60)` exactly and at least 60 seconds after `finish_authorized_at`; and
+   `finish_authorized_at − 60 ≤ S ≤ grant_expires_at` (`opening_window`). Without a trusted
+   timestamp the identity is `no-trusted-time`;
+10. the challenge is used by no other record of the document (`opening_reused`).
+
+The revision itself is then held to the closed set of §7.3 (`opening_increment_not_allowed`).
+The result reports `binding`: the mode, the confirmation time and its basis, the method, and
+the timestamp's time, with `timing` `after` or `within-clock-tolerance`.
+
 ## 6. Signature records and the audit log
 
 ### 6.1 Signature records
@@ -474,6 +571,7 @@ Each signer revision appends one record:
 | `id_token`, `idp_jwk`, `idp_issuer`, `idp_subject`, `idp_email`, `idp_audience` | the signer's token, the JWK that signed it, and mirrors of `iss`, `sub`, the verified `email` and the `aud` accepted |
 | `utc_offset` | OPTIONAL `±HH:MM` between `-12:00` and `+14:00`: the signer's offset as the host reported it |
 | `drawing` | from version 6, OPTIONAL: `{"kind": "drawn", "strokes": …}` or `{"kind": "typed", "paths": …}`, what the box shows beside the caption (§7.3) |
+| `binding` | from version 14, OPTIONAL: how the token is bound to the revision (§5.4); absent means `document` |
 | `initials` | from version 12: the initials the signer chose (`signer-v1`, §4.6), present exactly when the revision signs and the signer has a further `initials` field; absent before version 12 |
 
 The record payload, signed by the ephemeral key, is the UTF-8 string:
@@ -481,6 +579,10 @@ The record payload, signed by the ephemeral key, is the UTF-8 string:
 ```
 signpdf-pades-rec-v2|<envelope_id>|<kind>|<signer_id>|<fingerprint>|<revision>|<doc_digest>|<signed_prefix_len>|<signed_at>
 ```
+
+From version 14 it is `signpdf-pades-rec-v3|` followed by the same fields and a last field:
+`document`, or `opening-v1:` and the lowercase hex SHA-256 of the binding's manifest. The audit
+entry of an `opening-v1` revision ends with `; confirmed at opening`.
 
 The record's key MUST be the key of the PAdES signature that ends its revision, and the slot's
 `public_key` and `fingerprint` MUST be set to it.
@@ -572,6 +674,14 @@ none of them to an older version. The files are not in the catalog's
 `/Names` tree (like the envelope, so that the catalog does not change); a host extracts them by
 their `/F`.
 
+From version 14 the increment is a **closed set**, in both binding modes: the verifier rebuilds
+the signer's revision from the previous revision, the record (its values, attachments, drawing,
+time, token and binding), the audit entry, the signature's `/Reason` and the recorded
+signatures, and the rebuilt bytes MUST equal the revision's bytes everywhere outside the
+signature's `/Contents` (`increment_not_allowed`, or `opening_increment_not_allowed` for an
+`opening-v1` revision). A changed `service_link` is therefore no longer allowed in a version-14
+revision. Older versions keep the rules above.
+
 ### 7.4 Envelope state
 
 An envelope is **complete** when every slot is `signed`, and **declined** (void) when any slot
@@ -626,6 +736,7 @@ A trust store is a JSON object:
 | `tsa_anchors` | array of base64 DER certificates: the roots of trusted time-stamp authorities |
 | `tsa_distrusted` | OPTIONAL array of `{cert_sha256, distrusted_after, name?}`: a timestamp whose chain holds the certificate with that SHA-256 (hex of its DER) and whose `genTime` is at or after `distrusted_after` (RFC 3339) is **not trusted** (warning `tsa_distrusted`); earlier ones still are. A chain certificate matches when its DER, or its other valid encoding (an ECDSA signature `(r, s)` as `(r, n - s)`), has that SHA-256; a certificate whose outer `signatureAlgorithm` differs from `tbsCertificate.signature` is refused. Merging two stores keeps the earlier time |
 | `allow_insecure_dev_issuer` | MUST be `false` in any list used for real documents |
+| `attestors` | OPTIONAL array of `{id, name, keys, clients}`: the services trusted to record a confirmation at opening (§5.4); `id` is the `iss` of their manifests, `keys` their evidence keys (JWKs with the windows above), `clients` the `{iss, client_id}` each uses with an issuer. A manifest counts only under trusted time |
 | `algorithm_policy` | OPTIONAL, §8.3 |
 
 An identity is **trusted** when its issuer (or the Microsoft `{tenantid}` template matched
@@ -789,6 +900,7 @@ experimental version may change in place and its corpus fixtures are then replac
 | 11 | no new member: the signature box shows the drawing large with the details under it (§4.8), and the document-ID stamp's box is measured from Helvetica's widths (§4.7) |
 | 12 | `initials_rule` `signer-v1` and the records' `initials`: each signer chooses the letters of their initials stamps, and their own signature covers them (§4.6) |
 | 13 | attachment fields (`field_type` `attachment`): the signer's files are embedded in their revision and the field's value lists each one's name, type, size and SHA-256 (§4.4, §7.3) |
+| 14 | confirmed at opening: the `opening` terms and the records' `binding` (`opening-v1`, §5.4), the slot's `pin` and `confirm_at_signing` (§5.3), the record payload `v3` (§6.1) and the closed set of a signer's increment in both modes (§7.3) |
 
 ### 13.2 Unknown versions
 
@@ -822,7 +934,7 @@ Before this specification is final:
 Generated from `core/signpdf-core/src/messages.rs` (`CODES`); `tests/format_spec.rs` checks that
 every code there is listed here.
 
-### Findings that make a document invalid (52 codes)
+### Findings that make a document invalid (75 codes)
 
 | Code | English fallback |
 | --- | --- |
@@ -880,6 +992,29 @@ every code there is listed here.
 | `identity_algorithm_not_accepted` | The sign-in relies on an algorithm that is no longer accepted. |
 | `identity_insufficient_level` | The identity does not meet the level the signer's slot requires. |
 | `identity_not_trusted` | An identity is not trusted by this verifier. |
+| `identity_unknown_attestor` | The service that recorded the confirmation at opening is not one this verifier trusts. |
+| `recipient_pin_mismatch` | The signer's account is not the one the sender named for this signer. |
+| `increment_not_allowed` | A signer's revision changed more than the signer's own answers and signature. |
+| `binding_unknown_mode` | A signature names a way of confirming the signer that this verifier does not know. |
+| `opening_schema` | A signature confirmed at opening is in a document not prepared for it. |
+| `opening_not_allowed` | This signer had to confirm again when signing, but the signature was confirmed at opening. |
+| `opening_malformed` | The record of a confirmation at opening is malformed. |
+| `opening_context_mismatch` | A confirmation at opening was made for another document, signer, key or service. |
+| `opening_no_signature_timestamp` | A signature confirmed at opening has no signature timestamp. |
+| `opening_timestamp_invalid` | The timestamp of a signature confirmed at opening is not valid. |
+| `opening_manifest_invalid` | The service's authorization for a signature confirmed at opening does not verify. |
+| `opening_identity_mismatch` | The sign-in recorded at opening is not the one the service authorized. |
+| `opening_nonce` | The sign-in at opening was not made for this signer's key and challenge. |
+| `opening_audience` | The sign-in at opening was made for another application. |
+| `opening_auth_time` | The sign-in at opening does not show when the person signed in, or shows it wrongly. |
+| `opening_token_invalid` | The sign-in at opening is not valid. |
+| `opening_exchange_mismatch` | The service's record of the confirmation at opening does not match the sign-in. |
+| `opening_recipient` | The account confirmed at opening is not the invited signer. |
+| `opening_window` | A signature confirmed at opening was made outside its time limits. |
+| `opening_manifest_mismatch` | The service's authorization does not match the signature. |
+| `opening_intent_changed` | The signature does not match what the signer reviewed. |
+| `opening_increment_not_allowed` | A signature confirmed at opening changed more than the signer's own answers and signature. |
+| `opening_reused` | A confirmation at opening was used for more than one signature. |
 
 ### Warnings (11 codes)
 

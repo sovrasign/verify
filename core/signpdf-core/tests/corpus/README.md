@@ -68,6 +68,11 @@ corpus/
     2026-12-07-84b6f3a/   attachment fields: the v12 documents, with Bob attaching
                           PO-2026-118.pdf (a one-page PDF) to the envelope of several documents
                           (embedded in his revision, listed with its SHA-256 in his field)
+  v14/
+    2026-12-07-4f67df3/   the v13 documents in schema 14: every signer record is a `document`
+                          binding (record payload v3), and every signer revision verifies as
+                          the engine's own rebuild (the closed set). No opening-v1 record: the
+                          demo has no attestor; tests/opening_binding.rs signs and checks those
   newer/
     schema-v1000.pdf      a sound document whose envelope claims version 1000
 ```
@@ -129,7 +134,9 @@ it), and `SOURCE.txt` with the commit, toolchain and commands.
 - and, from v12, initials the signers chose (`signer-v1`): each stamp is the letters its signer's
   record keeps, one chosen (`BvB`) and one the starting value (`AE`) (`tests/initials_signer.rs`);
 - and, from v13, a file a signer attached, embedded in their revision and matching the size, type
-  and SHA-256 their attachment field lists (`tests/attachments.rs`).
+  and SHA-256 their attachment field lists (`tests/attachments.rs`);
+- and, from v14, signer revisions that the verifier rebuilds byte for byte in `document` mode
+  (`tests/opening_binding.rs`).
 
 `newer/schema-v1000.pdf` is used by the FFI tests, the WASM tests and `web/verifier/versions.mjs`
 to check that a document from a newer build is refused with the "unsupported version" error

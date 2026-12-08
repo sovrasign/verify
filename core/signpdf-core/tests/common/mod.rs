@@ -153,6 +153,7 @@ pub fn prepare_request(
         &compute_nonce(&key.public_sec1(), &sha256_hex(pdf)),
     );
     let req = PrepareRequest {
+        opening: None,
         title: "Mutual NDA".to_string(),
         signers,
         fields,

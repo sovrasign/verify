@@ -1,0 +1,84 @@
+{
+  "description": "Vectors of the confirmed-at-opening binding (opening-v1, envelope schema 14): spec/envelope-format.md section 5.4. Notation: lp(x) = u32_be(len(x)) || x; digests SHA-256, lowercase hex.",
+  "nonce": {
+    "tenant": "0f0e0d0c-0b0a-4908-8706-050403020100",
+    "envelope_id": "ENV-7F3K-2Q9D",
+    "signer_id": "s1",
+    "public_key": "BGsX0fLhLEJH+Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfU=",
+    "challenge": "paWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaU",
+    "challenge_expires_at": 1796634600,
+    "challenge_expires_at_rfc3339": "2026-12-07T09:10:00Z",
+    "tuple_hex": "000000187369676e7064662f6964656e746974792d62696e64696e670000000a6f70656e696e672d76310000002430663065306430632d306230612d343930382d383730362d3035303430333032303130300000000d454e562d3746334b2d3251394400000002733100000041046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f500000020a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5000000006b1677e8",
+    "nonce": "0585688ab984297d1b81c904ea2b83ff2c4496b6489830ea151ec40bb7529db2"
+  },
+  "pop_exchange": {
+    "attempt_id": "att-1",
+    "challenge": "paWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaU",
+    "flow_handle": "flow-1",
+    "message_hex": "000000167369676e7064662f6f70656e696e672d706f702d76310000000865786368616e6765000000056174742d3100000020a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a500000006666c6f772d31"
+  },
+  "intent": {
+    "tenant": "0f0e0d0c-0b0a-4908-8706-050403020100",
+    "envelope_id": "ENV-7F3K-2Q9D",
+    "signer_id": "s1",
+    "action": "sign",
+    "base_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "values": [
+      [
+        "f-name",
+        "Alice Martin"
+      ],
+      [
+        "f-date",
+        "2026-12-07"
+      ]
+    ],
+    "attachments": [
+      {
+        "field_id": "f-id",
+        "name": "passport.pdf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    ],
+    "appearance_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+    "decline_reason": "",
+    "intent_sha256": "8c757b7d75fbdbd226cdc8b3be2c145ba834799e4814163d236ddf6b4c4ec295"
+  },
+  "pop_finish": {
+    "session_id": "sess-1",
+    "pop_nonce": "WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlo",
+    "intent_sha256": "8c757b7d75fbdbd226cdc8b3be2c145ba834799e4814163d236ddf6b4c4ec295",
+    "action": "sign",
+    "message_hex": "000000167369676e7064662f6f70656e696e672d706f702d76310000000666696e69736800000006736573732d31000000205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0000004038633735376237643735666264626432323663646338623362653263313435626138333437393965343831343136336432333664646636623463346563323935000000047369676e"
+  },
+  "identity": {
+    "id_token": "eyJhbGciOiJFUzI1NiJ9.e30.c2ln",
+    "idp_jwk": "{\"kty\":\"EC\"}",
+    "exchange_b64url": "eyJ2IjoxfQ",
+    "identity_sha256": "51847389b8d593016ee621222e1bd466ca94180979de6cee410554bc3a108d9c"
+  },
+  "appearance_caption_only": {
+    "drawing": null,
+    "appearance_sha256": "5f6f3ecbc5317392397b9aa97f363a8641721d732468178c80e94bac6e777aa7"
+  },
+  "grant_expiry": [
+    {
+      "finish_authorized_at": 1000,
+      "window_start": 900,
+      "token_exp": 10000,
+      "grant_expires_at": 1300
+    },
+    {
+      "finish_authorized_at": 1000,
+      "window_start": -700,
+      "token_exp": 10000,
+      "grant_expires_at": 1100
+    },
+    {
+      "finish_authorized_at": 1000,
+      "window_start": 900,
+      "token_exp": 1200,
+      "grant_expires_at": 1140
+    }
+  ]
+}

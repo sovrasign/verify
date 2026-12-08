@@ -109,6 +109,7 @@ pub fn decode_envelope(bytes: &[u8]) -> Result<Envelope> {
              {SCHEMA_VERSION}); re-prepare the source document."
         ))),
         VersionSupport::Supported => decode_supported(version, bytes).and_then(|env| {
+            refuse_v14_terms(bytes, env.schema_version)?;
             refuse_record_initials(&env)?;
             refuse_attachment_fields(&env)?;
             Ok(env)
@@ -130,6 +131,7 @@ fn decode_supported(version: u64, bytes: &[u8]) -> Result<Envelope> {
         11 => v11::decode(bytes),
         12 => v12::decode(bytes),
         13 => v13::decode(bytes),
+        14 => v14::decode(bytes),
         // `support` and this table must list the same versions.
         v => Err(SignPdfError::Workflow(format!(
             "internal error: no decoder for supported envelope schema version {v}"
@@ -139,6 +141,19 @@ fn decode_supported(version: u64, bytes: &[u8]) -> Result<Envelope> {
 
 /// Encode `env` in its own schema version (see the module rule: an envelope keeps its version).
 pub fn encode_envelope(env: &Envelope) -> Result<Vec<u8>> {
+    if env.schema_version < OPENING_FROM
+        && (env.opening.is_some()
+            || env.signatures.iter().any(|r| r.binding.is_some())
+            || env
+                .signers
+                .iter()
+                .any(|s| s.identity_policy.pin.is_some() || s.identity_policy.confirm_at_signing))
+    {
+        return Err(SignPdfError::Workflow(format!(
+            "a version-{} envelope cannot hold confirmation-at-opening terms, a pinned account or a binding",
+            env.schema_version
+        )));
+    }
     if env.schema_version < SIGNER_INITIALS_FROM
         && env.signatures.iter().any(|r| r.initials.is_some())
     {
@@ -170,6 +185,7 @@ pub fn encode_envelope(env: &Envelope) -> Result<Vec<u8>> {
         11 => v11::encode(env),
         12 => v12::encode(env),
         13 => v13::encode(env),
+        14 => v14::encode(env),
         v if support(u64::from(v)) == VersionSupport::Newer => {
             Err(newer_version_error(u64::from(v)))
         }
@@ -496,6 +512,68 @@ mod v13 {
 
     pub(super) fn encode(env: &Envelope) -> Result<Vec<u8>> {
         encode_with_initials_rule(env, 13)
+    }
+}
+
+/// Version 14 (December 2026): version 13 with the confirmed-at-opening binding
+/// ([`crate::opening`]): the prepared terms' `opening` (tenant, attestor, `confirm_first`, the
+/// tenant's provider clients), a slot's `pin` (one provider account, checked in both binding
+/// modes) and `confirm_at_signing`, and a record's `binding`. Every new member is decoded
+/// strictly (no unknown or duplicate member). Its records' signing payload is
+/// `signpdf-pades-rec-v3` (naming the binding), and every signer revision is checked against the
+/// increment the engine regenerates from the revision's inputs
+/// ([`crate::workflow::signer_increment_check`]).
+mod v14 {
+    use super::*;
+
+    pub(super) fn decode(bytes: &[u8]) -> Result<Envelope> {
+        let value = levels_json(bytes, 14)?;
+        decode_with_initials_rule(value, 14)
+    }
+
+    pub(super) fn encode(env: &Envelope) -> Result<Vec<u8>> {
+        encode_with_initials_rule(env, 14)
+    }
+}
+
+/// The first version with the confirmed-at-opening binding, slot pins and `confirm_at_signing`.
+pub const OPENING_FROM: u32 = 14;
+
+/// Versions before 14 have no `opening` terms, pins, `confirm_at_signing` or bindings: a document
+/// claiming one is not of its version.
+fn refuse_v14_terms(bytes: &[u8], version: u32) -> Result<()> {
+    if version >= OPENING_FROM {
+        return Ok(());
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| invalid(version, e.to_string()))?;
+    let found = if value.get("opening").is_some() {
+        Some("'opening' terms")
+    } else if value
+        .get("signatures")
+        .and_then(|s| s.as_array())
+        .is_some_and(|a| a.iter().any(|r| r.get("binding").is_some()))
+    {
+        Some("a record 'binding'")
+    } else if identity_policies(&value)
+        .iter()
+        .any(|p| p.get("pin").is_some())
+    {
+        Some("a slot 'pin'")
+    } else if identity_policies(&value)
+        .iter()
+        .any(|p| p.get("confirm_at_signing").is_some())
+    {
+        Some("'confirm_at_signing'")
+    } else {
+        None
+    };
+    match found {
+        Some(what) => Err(invalid(
+            version,
+            format!("it has {what}, which only version 14 and later have"),
+        )),
+        None => Ok(()),
     }
 }
 

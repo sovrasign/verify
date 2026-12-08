@@ -45,6 +45,7 @@ use crate::oidc::{
     self, compute_nonce, Assessment, Basis, IdentityPolicy, Jwks, Level, Validation,
     VerifiedIdentity,
 };
+use crate::opening::BindingReport;
 use crate::pades::{
     self, AddedAnnotation, BoxLook, Dss, EmbeddedFile, FieldMark, FieldText, InkRule, PadesScan,
     PadesValidation, SignAppearance, SignOptions, SignatureCaption, StampLook, Timestamper,
@@ -124,6 +125,11 @@ pub struct PrepareRequest {
     /// Document <envelope id>" on a yellow box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamp: Option<IdStamp>,
+    /// The terms of confirming at opening ([`crate::opening::OpeningTerms`], envelope schema
+    /// version 14): the tenant, the attestor, whether signers confirm first, and the tenant's own
+    /// providers' clients. Part of the prepared terms ([`Envelope::opening`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening: Option<crate::opening::OpeningTerms>,
 }
 
 /// A request to sign (or decline) a document.
@@ -191,6 +197,12 @@ pub struct SignRequest {
     /// and named with their size, type and SHA-256 in the field's value. A field with no file
     /// keeps no value. Ignored when the signer declines.
     pub attachments: Vec<AttachmentUpload>,
+    /// Confirmed at opening (envelope schema version 14, [`crate::opening`]): the identity part
+    /// and the manifest the service returned, passed through unread. The record's identity
+    /// members and its `binding` come from them; `id_token` and `idp_jwk` stay empty. Absent: the
+    /// signer confirms at signing (`document` mode).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opening: Option<crate::opening::OpeningSigningInput>,
 }
 
 /// Outcome of checking an embedded RFC 3161 timestamp.
@@ -322,6 +334,15 @@ pub struct SignatureStatus {
     /// audit entry, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub esign_consent: Option<EsignConsent>,
+    /// How the signer's identity is bound to the signature: `{"mode": "document"}` (confirmed at
+    /// signing), or `opening-v1` with when, how and by whom the confirmation at opening was
+    /// recorded ([`crate::opening::BindingReport`]). The `opening-v1` times and wording are
+    /// given only when every check passed. Empty when the identity could not be checked.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::opening::BindingReport::is_empty"
+    )]
+    pub binding: crate::opening::BindingReport,
     /// What the signer's signature box shows beside the verified caption, from their signature
     /// record (envelope schema version 6 and later): `drawn` (pen strokes) or `typed` (the
     /// outlines of a typed name). Empty when nothing is drawn, and for older versions, which do
@@ -1130,6 +1151,7 @@ fn prepare_inner(
         // initials.
         initials_rule: Some(InitialsRule::SignerV1),
         stamp: request.stamp.clone(),
+        opening: request.opening.clone(),
     };
     tamper(&mut envelope);
 
@@ -1680,6 +1702,31 @@ fn sign_inner(
     tamper: EnvelopeHook<'_>,
     redraw: DrawingHook<'_>,
 ) -> Result<Vec<u8>> {
+    // One clock for the whole revision: the record, the audit entry, the dates, the caption and
+    // the signature dictionary read the same second, from which a verifier rebuilds a version-14
+    // revision. A caller's frozen clock (the external-key steps) is kept.
+    crate::util::frozen(now_unix(), || {
+        sign_at(
+            pdf,
+            signer_key,
+            request,
+            host_timestamp,
+            precheck,
+            tamper,
+            redraw,
+        )
+    })
+}
+
+fn sign_at(
+    pdf: &[u8],
+    signer_key: &KeyPair,
+    request: &SignRequest,
+    host_timestamp: HostTimestamp<'_>,
+    precheck: bool,
+    tamper: EnvelopeHook<'_>,
+    redraw: DrawingHook<'_>,
+) -> Result<Vec<u8>> {
     let digests = DocumentDigests::new(pdf);
     // 0. Never sign on top of a document whose integrity is already broken (e.g. an unsigned
     //    update slipped in after the last signature, or the envelope was edited in transit).
@@ -1687,7 +1734,7 @@ fn sign_inner(
         require_integrity_with(&digests, "sign")?;
     }
 
-    let mut env = read_envelope(pdf)?;
+    let env = read_envelope(pdf)?;
     if env.is_declined() {
         return Err(SignPdfError::Workflow(
             "this envelope was declined and is void; no further signatures are accepted".into(),
@@ -1712,20 +1759,33 @@ fn sign_inner(
     }
     let doc_digest = digests.whole_hex();
 
-    // 1. Validate the federated ID token and confirm it is bound to this key + document.
-    let identity = validate_signer_token(&env, request, signer_key, &doc_digest)?;
-
-    // 2. Auto-resolve which pending slot this verified identity fills (no self-select).
-    let asserted = if request.signer_id.is_empty() {
-        None
-    } else {
-        Some(request.signer_id.as_str())
+    // 1. Who signs: the federated ID token bound to this key and document, or (version 14) the
+    //    identity part and manifest of a confirmation at opening.
+    let proof = match &request.opening {
+        None => {
+            let identity = validate_signer_token(&env, request, signer_key, &doc_digest)?;
+            // 2. Auto-resolve which pending slot this verified identity fills (no self-select).
+            let asserted = if request.signer_id.is_empty() {
+                None
+            } else {
+                Some(request.signer_id.as_str())
+            };
+            let signer_id = resolve_signer_from_token(&env, &identity, asserted)?;
+            opening_flow::SignerProof {
+                identity,
+                signer_id,
+                id_token: request.id_token.clone(),
+                idp_jwk: request.idp_jwk.clone(),
+                audience: request.audience.clone(),
+                binding: None,
+            }
+        }
+        Some(input) => opening_flow::opening_signer(pdf, &env, request, input, signer_key)?,
     };
-    let signer_id = resolve_signer_from_token(&env, &identity, asserted)?;
 
     // 3. Enforce signing order against the resolved slot (equal orders may sign in any order).
     let expected = env.expected_signers();
-    if !expected.iter().any(|s| s.id == signer_id) {
+    if !expected.iter().any(|s| s.id == proof.signer_id) {
         let next = expected
             .iter()
             .map(|s| format!("'{}' (order {})", s.id, s.order))
@@ -1741,8 +1801,37 @@ fn sign_inner(
         )));
     }
 
+    sign_core(
+        &digests,
+        env,
+        signer_key,
+        request,
+        &proof,
+        timestamper,
+        reserve_timestamp,
+        tamper,
+        redraw,
+    )
+}
+
+/// Write the revision of a signer `proof` established (sign, and the verifier's rebuilding of a
+/// version-14 revision): the values, the record, the audit entry and the PAdES signature.
+#[allow(clippy::too_many_arguments)]
+fn sign_core(
+    digests: &DocumentDigests<'_>,
+    mut env: Envelope,
+    signer_key: &KeyPair,
+    request: &SignRequest,
+    proof: &opening_flow::SignerProof,
+    timestamper: Option<&dyn Timestamper>,
+    reserve_timestamp: bool,
+    tamper: EnvelopeHook<'_>,
+    redraw: DrawingHook<'_>,
+) -> Result<Vec<u8>> {
     let now = now_rfc3339();
-    let actor_name = display_name(&identity);
+    let signer_id = proof.signer_id.clone();
+    let identity = &proof.identity;
+    let actor_name = display_name(identity);
     let kind = if request.decline {
         RecordKind::Declined
     } else {
@@ -1757,153 +1846,23 @@ fn sign_inner(
         if let Some(drawing) = &drawing {
             drawing.validate().map_err(SignPdfError::Workflow)?;
         }
-        // Apply field values, ensuring they belong to this signer.
-        for (fid, val) in &request.field_values {
-            let field = env
-                .fields
-                .iter_mut()
-                .find(|f| &f.id == fid)
-                .ok_or_else(|| SignPdfError::Workflow(format!("unknown field {fid}")))?;
-            if field.assigned_signer != signer_id {
-                return Err(SignPdfError::Workflow(format!(
-                    "field {fid} is not assigned to signer {signer_id}"
-                )));
+        let mut stamp = |env: &mut Envelope| -> Result<()> {
+            let fingerprint = signer_key.fingerprint();
+            let code = fingerprint.get(..8).unwrap_or(&fingerprint).to_string();
+            let primary = primary_signature_field(env, &signer_id).map(|f| f.id.clone());
+            chosen_initials = chosen_signer_initials(env, &signer_id, identity, request)?;
+            let letters = signer_initials(env, &signer_id, identity, chosen_initials.as_deref())
+                .unwrap_or_default();
+            for f in env.fields.iter_mut().filter(|f| {
+                f.assigned_signer == signer_id
+                    && matches!(f.field_type, FieldType::Signature | FieldType::Initials)
+                    && Some(&f.id) != primary.as_ref()
+            }) {
+                f.value = Some(stamp_text(f.field_type, &actor_name, &letters, &code));
             }
-            if matches!(field.field_type, FieldType::Signature | FieldType::Initials) {
-                return Err(SignPdfError::Workflow(format!(
-                    "field {fid} is a signature field and takes no value"
-                )));
-            }
-            if field.field_type == FieldType::Formula {
-                return Err(SignPdfError::Workflow(format!(
-                    "field {fid} is computed by its formula when you sign and takes no value"
-                )));
-            }
-            if field.field_type == FieldType::Attachment {
-                return Err(SignPdfError::Workflow(format!(
-                    "field {fid} takes files (the sign request's attachments), not a value"
-                )));
-            }
-            // Checkbox and radio answers are stored canonically, as `true` or `false`.
-            field.value = Some(if is_choice(field) {
-                parse_choice(val)
-                    .ok_or_else(|| {
-                        SignPdfError::Workflow(format!(
-                            "field {fid} takes true or false, not '{val}'"
-                        ))
-                    })?
-                    .to_string()
-            } else if field.field_type == FieldType::Multiline {
-                // Stored with plain line breaks; refused rather than cut off when it is longer
-                // than the field can show.
-                let text = val.replace("\r\n", "\n").replace('\r', "\n");
-                let text = checked_text(field, text.trim_end())?;
-                let text = text.as_str();
-                if text.chars().count() > pades::MAX_MULTILINE_CHARS {
-                    return Err(SignPdfError::Workflow(format!(
-                        "field {fid} holds at most {} characters",
-                        pades::MAX_MULTILINE_CHARS
-                    )));
-                }
-                let (w, h) = (field.rect.w as f32, field.rect.h as f32);
-                let drawn = field.check().map(|c| c.display(text)).unwrap_or_default();
-                if pades::layout_multiline(&drawn, w, h).is_none() {
-                    return Err(SignPdfError::Workflow(format!(
-                        "the text does not fit in field {fid}: shorten it or use fewer lines"
-                    )));
-                }
-                text.to_string()
-            } else if field.field_type == FieldType::Dropdown {
-                // One of the preparer's choices, or nothing.
-                if !val.is_empty() && !is_option(field, val) {
-                    return Err(SignPdfError::Workflow(format!(
-                        "field {fid} takes one of its options, not '{val}'"
-                    )));
-                }
-                val.clone()
-            } else if field.field_type == FieldType::Number {
-                // Canonical, with the field's decimal places (the host read the signer's
-                // locale), within its range; empty is no answer.
-                let format = field.number_format.clone().unwrap_or_default();
-                FieldCheck::Number(format.clone()).check(val).map_err(|e| {
-                    SignPdfError::Workflow(format!(
-                        "field {fid} does not take '{val}' ({}): {}",
-                        e.code(),
-                        number_rule(&format)
-                    ))
-                })?
-            } else if field.field_type == FieldType::Date {
-                // Stored as YYYY-MM-DD; an empty value is the signing date, filled below.
-                let date = val.trim();
-                if field.signing_date && !date.is_empty() {
-                    return Err(SignPdfError::Workflow(format!(
-                        "field {fid} is the date of signing, which the engine fills in: it \
-                         takes no value"
-                    )));
-                }
-                if !date.is_empty() && dates::parse_iso_date(date).is_none() {
-                    return Err(SignPdfError::Workflow(format!(
-                        "field {fid} takes a date written YYYY-MM-DD, not '{val}'"
-                    )));
-                }
-                date.to_string()
-            } else {
-                // Text: canonical when the field has a format (version 8), within its length.
-                checked_text(field, val)?
-            });
-        }
-        attached = apply_attachments(&mut env, &signer_id, &request.attachments)?;
-        // Every captioned checkbox and radio option of this signer gets an explicit answer, so
-        // a box left unticked is recorded, and drawn, as unticked.
-        for f in env
-            .fields
-            .iter_mut()
-            .filter(|f| f.assigned_signer == signer_id && is_choice(f))
-        {
-            f.value.get_or_insert_with(|| "false".to_string());
-        }
-        // Date fields left empty, and the date-signed ones, get the signer's local date: the
-        // device clock moved by the UTC offset the host reported (the UTC date without one).
-        let today = dates::local_date(&now, request.utc_offset_minutes.unwrap_or(0))
-            .unwrap_or_else(|| now.get(..10).unwrap_or(&now).to_string());
-        for f in env
-            .fields
-            .iter_mut()
-            .filter(|f| f.assigned_signer == signer_id && f.field_type == FieldType::Date)
-        {
-            if f.signing_date || f.value.as_deref().unwrap_or("").is_empty() {
-                f.value = Some(today.clone());
-            }
-        }
-        // The primary signature field carries the PAdES signature box; every other
-        // signature/initials field of this signer gets a stamp derived from the verified identity
-        // and, for initials, the slot's name under the envelope's initials rule.
-        let fingerprint = signer_key.fingerprint();
-        let code = fingerprint.get(..8).unwrap_or(&fingerprint).to_string();
-        let primary = primary_signature_field(&env, &signer_id).map(|f| f.id.clone());
-        chosen_initials = chosen_signer_initials(&env, &signer_id, &identity, request)?;
-        let letters = signer_initials(&env, &signer_id, &identity, chosen_initials.as_deref())
-            .unwrap_or_default();
-        for f in env.fields.iter_mut().filter(|f| {
-            f.assigned_signer == signer_id
-                && matches!(f.field_type, FieldType::Signature | FieldType::Initials)
-                && Some(&f.id) != primary.as_ref()
-        }) {
-            f.value = Some(stamp_text(f.field_type, &actor_name, &letters, &code));
-        }
-        // This signer's formula fields, computed from the values now in the envelope (theirs and
-        // earlier signers'), in the order the formulas read each other.
-        let computed = formula::compute_formula_fields(&env.fields, &BTreeMap::new(), |f| {
-            f.assigned_signer == signer_id
-        })
-        .map_err(|e| SignPdfError::Workflow(format!("{e} ({})", e.code)))?;
-        for f in env.fields.iter_mut() {
-            if let Some(v) = computed.get(&f.id) {
-                f.value = Some(v.clone());
-            }
-        }
-        // Required fields, and one choice at most per radio group.
-        check_signer_fields(&env, &signer_id).map_err(SignPdfError::Workflow)?;
+            Ok(())
+        };
+        attached = fill_signer_fields(&mut env, &signer_id, request, &now, &mut stamp)?;
         field_texts = env
             .fields
             .iter()
@@ -1934,16 +1893,16 @@ fn sign_inner(
         algorithm: crypto::ALGORITHM.to_string(),
         signed_at: now.clone(),
         timestamp_token: request.timestamp_token.clone(),
-        doc_digest,
-        signed_prefix_len: pdf.len() as u64,
+        doc_digest: digests.whole_hex(),
+        signed_prefix_len: digests.bytes().len() as u64,
         signature: String::new(),
         revision,
-        id_token: request.id_token.clone(),
-        idp_jwk: request.idp_jwk.clone(),
+        id_token: proof.id_token.clone(),
+        idp_jwk: proof.idp_jwk.clone(),
         idp_issuer: identity.issuer.clone(),
         idp_subject: identity.subject.clone(),
         idp_email: identity.email.clone(),
-        idp_audience: request.audience.clone(),
+        idp_audience: proof.audience.clone(),
         utc_offset: request.utc_offset_minutes.map(dates::format_utc_offset),
         // The drawing goes only in the signer's own box: kept when it is drawn there.
         drawing: drawing
@@ -1953,29 +1912,40 @@ fn sign_inner(
             .filter(|_| records_drawing(env.schema_version)),
         // The chosen initials, when they are stamped (signer-v1, a further initials field).
         initials: chosen_initials,
+        binding: proof.binding.clone(),
     };
-    record.signature = signer_key.sign(&record_signing_payload(&env.envelope_id, &record));
+    record.signature = signer_key.sign(&record_signing_payload(
+        env.schema_version,
+        &env.envelope_id,
+        &record,
+    ));
     env.signatures.push(record);
 
+    let confirmed = if proof.binding.is_some() {
+        opening_flow::AUDIT_CONFIRMED_AT_OPENING
+    } else {
+        ""
+    };
     let (action, details) = match kind {
         RecordKind::Signed => (
             AuditAction::Signed,
             format!(
-                "{actor_name} signed (revision {revision}); verified as {} via {}",
-                identity.email, identity.issuer
+                "{actor_name} signed (revision {revision}); verified as {} via {}{}",
+                identity.email, identity.issuer, confirmed
             ),
         ),
         RecordKind::Declined => (
             AuditAction::Declined,
             format!(
-                "{actor_name} declined to sign{}; verified as {} via {}",
+                "{actor_name} declined to sign{}; verified as {} via {}{}",
                 request
                     .reason
                     .as_deref()
                     .map(|r| format!(" ({r})"))
                     .unwrap_or_default(),
                 identity.email,
-                identity.issuer
+                identity.issuer,
+                confirmed
             ),
         ),
     };
@@ -1998,7 +1968,7 @@ fn sign_inner(
             let mut appearance = appearance_for(
                 &env,
                 &signer_id,
-                &identity,
+                identity,
                 request.reason.clone(),
                 code,
                 &now,
@@ -2031,8 +2001,153 @@ fn sign_inner(
         reserve_timestamp,
     };
     redraw(&mut opts);
-    pades::pades_sign_increment(&digests, signer_key, &opts)
+    pades::pades_sign_increment(digests, signer_key, &opts)
         .map_err(|e| SignPdfError::Workflow(format!("PAdES signing failed: {e}")))
+}
+
+/// Write a signer's values into `env`: the request's field values and attachments, the choice
+/// and date defaults, then `stamp` (the signature and initials stamps), the formulas, and the
+/// required-field check. Returns the files the revision embeds. Signing and the intent digest
+/// before signing ([`crate::opening`]) both use it, so they agree on every value.
+fn fill_signer_fields(
+    env: &mut Envelope,
+    signer_id: &str,
+    request: &SignRequest,
+    now: &str,
+    stamp: &mut dyn FnMut(&mut Envelope) -> Result<()>,
+) -> Result<Vec<EmbeddedFile>> {
+    // Apply field values, ensuring they belong to this signer.
+    for (fid, val) in &request.field_values {
+        let field = env
+            .fields
+            .iter_mut()
+            .find(|f| &f.id == fid)
+            .ok_or_else(|| SignPdfError::Workflow(format!("unknown field {fid}")))?;
+        if field.assigned_signer != signer_id {
+            return Err(SignPdfError::Workflow(format!(
+                "field {fid} is not assigned to signer {signer_id}"
+            )));
+        }
+        if matches!(field.field_type, FieldType::Signature | FieldType::Initials) {
+            return Err(SignPdfError::Workflow(format!(
+                "field {fid} is a signature field and takes no value"
+            )));
+        }
+        if field.field_type == FieldType::Formula {
+            return Err(SignPdfError::Workflow(format!(
+                "field {fid} is computed by its formula when you sign and takes no value"
+            )));
+        }
+        if field.field_type == FieldType::Attachment {
+            return Err(SignPdfError::Workflow(format!(
+                "field {fid} takes files (the sign request's attachments), not a value"
+            )));
+        }
+        // Checkbox and radio answers are stored canonically, as `true` or `false`.
+        field.value = Some(if is_choice(field) {
+            parse_choice(val)
+                .ok_or_else(|| {
+                    SignPdfError::Workflow(format!("field {fid} takes true or false, not '{val}'"))
+                })?
+                .to_string()
+        } else if field.field_type == FieldType::Multiline {
+            // Stored with plain line breaks; refused rather than cut off when it is longer
+            // than the field can show.
+            let text = val.replace("\r\n", "\n").replace('\r', "\n");
+            let text = checked_text(field, text.trim_end())?;
+            let text = text.as_str();
+            if text.chars().count() > pades::MAX_MULTILINE_CHARS {
+                return Err(SignPdfError::Workflow(format!(
+                    "field {fid} holds at most {} characters",
+                    pades::MAX_MULTILINE_CHARS
+                )));
+            }
+            let (w, h) = (field.rect.w as f32, field.rect.h as f32);
+            let drawn = field.check().map(|c| c.display(text)).unwrap_or_default();
+            if pades::layout_multiline(&drawn, w, h).is_none() {
+                return Err(SignPdfError::Workflow(format!(
+                    "the text does not fit in field {fid}: shorten it or use fewer lines"
+                )));
+            }
+            text.to_string()
+        } else if field.field_type == FieldType::Dropdown {
+            // One of the preparer's choices, or nothing.
+            if !val.is_empty() && !is_option(field, val) {
+                return Err(SignPdfError::Workflow(format!(
+                    "field {fid} takes one of its options, not '{val}'"
+                )));
+            }
+            val.clone()
+        } else if field.field_type == FieldType::Number {
+            // Canonical, with the field's decimal places (the host read the signer's
+            // locale), within its range; empty is no answer.
+            let format = field.number_format.clone().unwrap_or_default();
+            FieldCheck::Number(format.clone()).check(val).map_err(|e| {
+                SignPdfError::Workflow(format!(
+                    "field {fid} does not take '{val}' ({}): {}",
+                    e.code(),
+                    number_rule(&format)
+                ))
+            })?
+        } else if field.field_type == FieldType::Date {
+            // Stored as YYYY-MM-DD; an empty value is the signing date, filled below.
+            let date = val.trim();
+            if field.signing_date && !date.is_empty() {
+                return Err(SignPdfError::Workflow(format!(
+                    "field {fid} is the date of signing, which the engine fills in: it \
+                     takes no value"
+                )));
+            }
+            if !date.is_empty() && dates::parse_iso_date(date).is_none() {
+                return Err(SignPdfError::Workflow(format!(
+                    "field {fid} takes a date written YYYY-MM-DD, not '{val}'"
+                )));
+            }
+            date.to_string()
+        } else {
+            // Text: canonical when the field has a format (version 8), within its length.
+            checked_text(field, val)?
+        });
+    }
+    let attached = apply_attachments(env, signer_id, &request.attachments)?;
+    // Every captioned checkbox and radio option of this signer gets an explicit answer, so
+    // a box left unticked is recorded, and drawn, as unticked.
+    for f in env
+        .fields
+        .iter_mut()
+        .filter(|f| f.assigned_signer == signer_id && is_choice(f))
+    {
+        f.value.get_or_insert_with(|| "false".to_string());
+    }
+    // Date fields left empty, and the date-signed ones, get the signer's local date: the
+    // device clock moved by the UTC offset the host reported (the UTC date without one).
+    let today = dates::local_date(now, request.utc_offset_minutes.unwrap_or(0))
+        .unwrap_or_else(|| now.get(..10).unwrap_or(now).to_string());
+    for f in env
+        .fields
+        .iter_mut()
+        .filter(|f| f.assigned_signer == signer_id && f.field_type == FieldType::Date)
+    {
+        if f.signing_date || f.value.as_deref().unwrap_or("").is_empty() {
+            f.value = Some(today.clone());
+        }
+    }
+    // The signature and initials stamps (from the verified identity, when signing).
+    stamp(env)?;
+    // This signer's formula fields, computed from the values now in the envelope (theirs and
+    // earlier signers'), in the order the formulas read each other.
+    let computed = formula::compute_formula_fields(&env.fields, &BTreeMap::new(), |f| {
+        f.assigned_signer == signer_id
+    })
+    .map_err(|e| SignPdfError::Workflow(format!("{e} ({})", e.code)))?;
+    for f in env.fields.iter_mut() {
+        if let Some(v) = computed.get(&f.id) {
+            f.value = Some(v.clone());
+        }
+    }
+    // Required fields, and one choice at most per radio group.
+    check_signer_fields(env, signer_id).map_err(SignPdfError::Workflow)?;
+    Ok(attached)
 }
 
 // --- verify --------------------------------------------------------------------------------
@@ -2601,7 +2716,7 @@ fn verify_inner(
             .unwrap_or(false);
         let record_ok = crypto::verify(
             &r.public_key,
-            &record_signing_payload(&final_env.envelope_id, r),
+            &record_signing_payload(final_env.schema_version, &final_env.envelope_id, r),
             &r.signature,
         )
         .is_ok();
@@ -3200,6 +3315,7 @@ fn check_signer_revision(
         ..Default::default()
     };
     let mut problems: Vec<Finding> = Vec::new();
+    let mut binding_outcome: Option<(BindingReport, BindingReport)> = None;
 
     let transition = check_transition(e0, &prev.env, &cur.env, &fp);
     let record = match &transition {
@@ -3369,9 +3485,22 @@ fn check_signer_revision(
     if let Some(r) = &record {
         let (when, source) = signing_time(r, status.timestamp.as_ref());
         status.time_source = source.into();
+        let pdf = digests.bytes();
         match when {
-            Some(t) => match validate_record_identity(e0, r, t) {
-                Ok(identity) => {
+            Some(t) => match opening_flow::record_identity(
+                e0,
+                &cur.env,
+                r,
+                t,
+                pdf.get(..cur.start).unwrap_or_default(),
+                pdf.get(..cur.pades.covered_end).unwrap_or_default(),
+                cur.pades,
+                cur.stamp.as_ref(),
+                trust,
+            ) {
+                Ok(checked) => {
+                    let identity = checked.identity;
+                    binding_outcome = Some((checked.report, checked.withheld));
                     status.idp_email = identity.email.clone();
                     status.idp_issuer = identity.issuer.clone();
                     status.idp_actor = identity.actor.clone();
@@ -3401,6 +3530,18 @@ fn check_signer_revision(
                             Finding::new(
                                 m::identity_code(tr.trust.as_str()),
                                 format!("signer '{}': {}", r.signer_id, tr.reason),
+                            )
+                            .signer(r.signer_id.clone())
+                            .revision(k as u32),
+                        );
+                    } else if let Some((t, why)) = &checked.untrusted {
+                        // Confirmed at opening: the attestor or the trusted time is not
+                        // trusted, so the identity is not either (§13).
+                        status.identity_trust = t.as_str().into();
+                        report.untrusted(
+                            Finding::new(
+                                m::identity_code(t.as_str()),
+                                format!("signer '{}': {why}", r.signer_id),
                             )
                             .signer(r.signer_id.clone())
                             .revision(k as u32),
@@ -3459,10 +3600,7 @@ fn check_signer_revision(
                         );
                     }
                 }
-                Err(e) => problems.push(Finding::new(
-                    m::IDENTITY_FAILED,
-                    format!("identity verification failed: {e}"),
-                )),
+                Err(f) => problems.push(f),
             },
             None => problems.push(Finding::new(
                 m::SIGNING_TIME_UNREADABLE,
@@ -3499,6 +3637,42 @@ fn check_signer_revision(
                 );
             }
         }
+    }
+
+    // Version 14, both binding modes: the revision is exactly what the engine writes for its
+    // record (the closed set of changes, §10.3 of the confirm-first design), checked last so
+    // that a revision failing another check keeps that check's finding.
+    if let (Some(r), true, Some(Ok(audit))) = (
+        &record,
+        problems.is_empty() && e0.schema_version >= schema::OPENING_FROM,
+        &cur.audit,
+    ) {
+        let pdf = digests.bytes();
+        if let Err(why) = opening_flow::rebuild_check(
+            pdf.get(..cur.start).unwrap_or_default(),
+            pdf.get(..cur.pades.covered_end).unwrap_or_default(),
+            cur.pades,
+            &cur.env,
+            r,
+            &audit.added_files,
+        ) {
+            problems.push(Finding::new(
+                if r.binding.is_some() {
+                    m::OPENING_INCREMENT_NOT_ALLOWED
+                } else {
+                    m::INCREMENT_NOT_ALLOWED
+                },
+                why,
+            ));
+        }
+    }
+    if let Some((positive, withheld)) = binding_outcome {
+        status.binding =
+            if problems.is_empty() && trust_from_str(&status.identity_trust).is_acceptable() {
+                positive
+            } else {
+                withheld
+            };
     }
 
     if problems.is_empty() {
@@ -3557,6 +3731,7 @@ fn intent(env: &Envelope) -> serde_json::Value {
         "verify_at": env.verify_at,
         "initials_rule": env.initials_rule,
         "stamp": env.stamp,
+        "opening": env.opening,
     })
 }
 
@@ -4883,18 +5058,25 @@ fn audit_entry_identity_problem(
 ) -> Option<String> {
     let name = display_name(identity);
     let verified = format!("verified as {} via {}", identity.email, identity.issuer);
-    let details_ok = match rec.kind {
+    // A record confirmed at opening says so at the end of the sentence (version 14).
+    let details = match &rec.binding {
+        None => Some(entry.details.as_str()),
+        Some(_) => entry
+            .details
+            .strip_suffix(opening_flow::AUDIT_CONFIRMED_AT_OPENING),
+    };
+    let details_ok = details.is_some_and(|details| match rec.kind {
         RecordKind::Signed => {
-            entry.details == format!("{name} signed (revision {}); {verified}", rec.revision)
+            details == format!("{name} signed (revision {}); {verified}", rec.revision)
         }
         RecordKind::Declined => {
             let head = format!("{name} declined to sign");
-            entry.details.starts_with(&head)
-                && entry.details.ends_with(&format!("; {verified}"))
-                && (entry.details.len() == head.len() + verified.len() + 2
-                    || entry.details[head.len()..].starts_with(" ("))
+            details.starts_with(&head)
+                && details.ends_with(&format!("; {verified}"))
+                && (details.len() == head.len() + verified.len() + 2
+                    || details[head.len()..].starts_with(" ("))
         }
-    };
+    });
     if entry.actor_name != name || !details_ok {
         return Some("the audit entry does not name the verified signer".into());
     }
@@ -5185,9 +5367,9 @@ fn check_recorded_drawing(env: &Envelope, rec: &SignatureRecord) -> Option<Strin
 /// It does not name the signer's drawing or chosen initials: the revision's PDF signature covers
 /// the whole record, and a verifier trusts either only after checking that signature and the
 /// revision chain (a consumer that reads a record alone must not present them as signed).
-fn record_signing_payload(envelope_id: &str, r: &SignatureRecord) -> Vec<u8> {
-    format!(
-        "signpdf-pades-rec-v2|{}|{}|{}|{}|{}|{}|{}|{}",
+fn record_signing_payload(schema_version: u32, envelope_id: &str, r: &SignatureRecord) -> Vec<u8> {
+    let fields = format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}",
         envelope_id,
         r.kind.as_str(),
         r.signer_id,
@@ -5196,9 +5378,27 @@ fn record_signing_payload(envelope_id: &str, r: &SignatureRecord) -> Vec<u8> {
         r.doc_digest,
         r.signed_prefix_len,
         r.signed_at
-    )
-    .into_bytes()
+    );
+    if schema_version < schema::OPENING_FROM {
+        return format!("signpdf-pades-rec-v2|{fields}").into_bytes();
+    }
+    // Version 14: the record's signature also names how the identity is bound (§12 of the
+    // confirm-first design): `document`, or the manifest of a confirmation at opening.
+    let binding = match &r.binding {
+        None => crate::opening::BINDING_DOCUMENT.to_string(),
+        Some(b) => format!("{}:{}", b.mode, sha256_hex(b.manifest.as_bytes())),
+    };
+    format!("signpdf-pades-rec-v3|{fields}|{binding}").into_bytes()
 }
+
+// Confirmed at opening (envelope schema 14): the sign path, the intent digest, the rebuilding of
+// a signer revision, the external-key steps and the verifiers' checks.
+#[path = "opening_flow.rs"]
+mod opening_flow;
+pub use opening_flow::{
+    intent_digest_for_request, intent_digest_of_revision, signer_increment_check, ExternalSign,
+    ExternalStep,
+};
 
 /// Map a signer's primary signature field (see [`primary_signature_field`]) to a visible PAdES
 /// appearance, falling back to an invisible signature when the signer has no such field. When
@@ -5458,6 +5658,7 @@ mod tests {
         }
         let id_token = issuer.mint(claims);
         let rec = SignatureRecord {
+            binding: None,
             kind: RecordKind::Signed,
             signer_id: "s1".into(),
             fingerprint: key.fingerprint(),
@@ -5480,6 +5681,7 @@ mod tests {
             initials: None,
         };
         let env = Envelope {
+            opening: None,
             schema_version: SCHEMA_VERSION,
             envelope_id: "env-test".into(),
             title: "T".into(),
