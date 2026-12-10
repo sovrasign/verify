@@ -14,6 +14,37 @@ While a version is being prepared its heading says `unreleased`; tagging it give
 
 ## [0.3.0] - unreleased
 
+- Signer attachments (schema 13 and 14) show in PDF viewers: the signer's revision lists each
+  file in the catalog's `/Names /EmbeddedFiles` tree under the name the signer gave it (paths,
+  control and direction characters removed, numbered when taken), also its `/UF`; the `/F`
+  stays `signpdf-attachment-<field>-<n>`. The verifier accepts exactly that catalog change
+  (`IncrementAudit::listed_files`): the tree keeps every entry it had and gains only the
+  revision's signer files under their own names; anything else is `forbidden_change`,
+  `unexpected_attachment` or `attachment_mismatch`. Revisions that do not list their files, as
+  earlier engines wrote them, still verify (the corpus is unchanged), and the version-14 rebuild
+  follows the revision's form.
+- Schema 14, which `prepare` now writes: a signer may confirm who they are when they open the
+  link (binding mode `opening-v1`) instead of at signing (`document`, the only mode before). The
+  envelope's prepared `opening` terms (`tenant`, `attestor`, `confirm_first`, `clients`) allow
+  it; the record's `binding` keeps the challenge, the service's exchange record and its signed
+  manifest; the token's `nonce` binds the revision key to the tenant, envelope, slot and
+  challenge (`opening_nonce`). The verifier checks the binding in a fixed order, clock-free
+  checks first, and gives a positive identity only under a trusted signature timestamp, inside
+  the grant (`finish − 60 ≤ S ≤ min(finish + 300, window_start + 1800, exp − 60)`); the report
+  gives `binding` (mode, the recorded confirmation time and the timestamp's time), and the
+  browser verifier and the app say "Confirmed at signing." or "Confirmed with … when the
+  document was opened". New in the same version, in both modes: a slot's `pin` (`{iss, sub}`)
+  that decides alone, `confirm_at_signing`, the record payload `signpdf-pades-rec-v3` that names
+  the binding, and the closed set: every signer revision must equal the engine's own rebuild
+  outside `/Contents` (`increment_not_allowed`), so a v14 signer can no longer change the
+  service link. New API: `SignRequest.opening`, `PrepareRequest.opening`,
+  `intent_digest_for_request`, `intent_digest_of_revision`, `signer_increment_check`,
+  `ExternalSign` (sign with a key the engine never holds), and the WebAssembly exports
+  `signpdf_opening_nonce`, `signpdf_opening_pop_message`, `signpdf_intent_digest`,
+  `signpdf_sign_external_*`. 23 new finding codes. Versions 3 to 13 refuse all of it and verify
+  as before: the compatibility corpus (every recorded verdict) and the attack vectors pass
+  unchanged, and the corpus gains a v14 set (`spec/envelope-format.md` §5.3, §5.4, §6.1, §7.3;
+  vectors in `spec/vectors/opening-v1.json`).
 - Schema 13, which `prepare` now writes: attachment fields (`field_type` `attachment`). A signer
   attaches files (`SignRequest.attachments`: field, name, media type, bytes); each is embedded in
   their own revision as an embedded file named `signpdf-attachment-<field>-<n>`, covered by their

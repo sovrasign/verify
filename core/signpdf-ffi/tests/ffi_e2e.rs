@@ -104,6 +104,7 @@ fn nda_request(pdf: &[u8], preparer: &Identity) -> PrepareRequest {
         &compute_nonce(&kp.public_sec1(), &sha256_hex(pdf)),
     );
     PrepareRequest {
+        opening: None,
         title: "FFI NDA".to_string(),
         signers: vec![
             SignerSpec {

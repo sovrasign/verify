@@ -17,16 +17,18 @@ crate-type = ["cdylib", "rlib"]
 # `crypto.getRandomValues`, and `now_ms`, backed by `Date.now`). See src/signing.rs and
 # scripts/build-wasm-signer.sh.
 default = []
-signing = ["dep:serde", "signpdf-core/typed"]
+signing = ["dep:serde", "dep:base64", "signpdf-core/typed"]
 
 [dependencies]
 signpdf-core = { path = "../signpdf-core" }
 serde_json.workspace = true
 serde = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Native unit tests of the signing exports mint ID tokens with the bundled test issuer.
 signpdf-core = { path = "../signpdf-core", features = ["test-issuer"] }
+p256.workspace = true
 
 # wasm32-unknown-unknown has no OS entropy source. A "custom" backend is registered for
 # getrandom 0.4, the only generation in the dependency graph since the p256 0.14 upgrade: it fails

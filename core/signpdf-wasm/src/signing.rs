@@ -92,8 +92,10 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use serde::Deserialize;
-use signpdf_core::crypto::{random_id, sha256_hex, KeyPair};
+use signpdf_core::crypto::{b64_decode_pub, b64_encode_pub, random_id, sha256_hex, KeyPair};
 use signpdf_core::documents::wire;
 use signpdf_core::intake;
 use signpdf_core::{
@@ -102,8 +104,12 @@ use signpdf_core::{
     read_envelope, sign, sign_for_timestamp, sign_for_timestamp_increment, sign_increment,
     signature_timestamp_digest, timestamp, typed_signature, Head, PrepareRequest, SignRequest,
 };
+use signpdf_core::{
+    intent_digest_for_request, opening_nonce, opening_pop_message_exchange,
+    opening_pop_message_finish, ExternalSign, ExternalStep, IntentAction, OpeningTuple,
+};
 
-use crate::{bytes, engine_err, finish, ERR_DECODE, ERR_ENGINE, ERR_WORKFLOW};
+use crate::{bytes, engine_err, finish, ERR_DECODE, ERR_ENGINE, ERR_WORKFLOW, OK};
 
 /// How many unused ephemeral keys one page may hold at once. A signing ceremony needs one; the
 /// cap only stops a buggy page from accumulating keys.
@@ -733,6 +739,319 @@ pub unsafe extern "C" fn signpdf_decrypt(
 pub unsafe extern "C" fn signpdf_sha256(data_ptr: *const u8, data_len: usize) -> i32 {
     let data = bytes(data_ptr, data_len);
     finish(Ok(sha256_hex(data).into_bytes()))
+}
+
+// ---- Confirmed at opening (envelope schema 14, `opening-v1`) ---------------------------------
+
+/// How many external signings one page may hold open at once.
+const MAX_EXTERNAL: usize = 4;
+
+/// Status of [`signpdf_sign_external_begin`] and [`signpdf_sign_external_continue`] when the
+/// engine needs signatures: the result is UTF-8 JSON `{"handle", "messages"}`. [`crate::OK`] means
+/// the signing is done and the result is the signed PDF (or the increment).
+pub const NEED_SIGNATURES: i32 = 1;
+
+thread_local! {
+    /// Open external signings by opaque handle.
+    static EXTERNAL: RefCell<HashMap<String, ExternalSign>> = RefCell::new(HashMap::new());
+}
+
+/// The inputs of [`signpdf_opening_nonce`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NonceInput {
+    tenant: String,
+    envelope_id: String,
+    signer_id: String,
+    /// Base64 (standard, padded) of the 65-byte uncompressed SEC1 key.
+    public_key: String,
+    /// Base64url (no padding) of the 32-byte challenge.
+    challenge: String,
+    challenge_expires_at: i64,
+}
+
+fn b64url_32(s: &str, what: &str) -> Result<[u8; 32], (i32, String)> {
+    URL_SAFE_NO_PAD
+        .decode(s)
+        .ok()
+        .filter(|b| URL_SAFE_NO_PAD.encode(b) == s)
+        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+        .ok_or_else(|| (ERR_DECODE, format!("{what} is not 32 bytes of base64url")))
+}
+
+fn public_key(b64: &str) -> Result<Vec<u8>, (i32, String)> {
+    b64_decode_pub(b64)
+        .ok()
+        .filter(|b| b64_encode_pub(b) == b64)
+        .ok_or_else(|| (ERR_DECODE, "the public key is not base64".to_string()))
+}
+
+/// The OIDC `nonce` of a confirmation at opening (`spec/envelope-format.md` §5.4): input UTF-8
+/// JSON `{"tenant", "envelope_id", "signer_id", "public_key", "challenge",
+/// "challenge_expires_at"}`, result the lowercase hex nonce. A key that is not an uncompressed
+/// P-256 point is refused.
+///
+/// # Safety
+/// Pointer/length pairs must describe readable memory.
+#[no_mangle]
+pub unsafe extern "C" fn signpdf_opening_nonce(json_ptr: *const u8, json_len: usize) -> i32 {
+    let json = bytes(json_ptr, json_len);
+    finish((|| {
+        let i: NonceInput = parse_json(json, "opening nonce")?;
+        let key = public_key(&i.public_key)?;
+        let challenge = b64url_32(&i.challenge, "challenge")?;
+        opening_nonce(&OpeningTuple {
+            tenant: &i.tenant,
+            envelope_id: &i.envelope_id,
+            signer_id: &i.signer_id,
+            public_key_sec1: &key,
+            challenge: &challenge,
+            challenge_expires_at: i.challenge_expires_at,
+        })
+        .map(String::into_bytes)
+        .map_err(engine_err)
+    })())
+}
+
+/// The inputs of [`signpdf_opening_pop_message`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, tag = "step", rename_all = "lowercase")]
+enum PopInput {
+    Exchange {
+        attempt_id: String,
+        challenge: String,
+        flow_handle: String,
+    },
+    Finish {
+        session_id: String,
+        pop_nonce: String,
+        intent_sha256: String,
+        action: String,
+    },
+}
+
+/// The message the signer's key signs to prove possession: input UTF-8 JSON
+/// `{"step": "exchange", "attempt_id", "challenge", "flow_handle"}` or `{"step": "finish",
+/// "session_id", "pop_nonce", "intent_sha256", "action"}` (`challenge` and `pop_nonce` base64url
+/// of 32 bytes, `action` `sign`, `decline` or `approve`); result the message bytes, which the page
+/// signs with WebCrypto (ECDSA P-256, SHA-256).
+///
+/// # Safety
+/// Pointer/length pairs must describe readable memory.
+#[no_mangle]
+pub unsafe extern "C" fn signpdf_opening_pop_message(json_ptr: *const u8, json_len: usize) -> i32 {
+    let json = bytes(json_ptr, json_len);
+    finish((|| match parse_json::<PopInput>(json, "key proof")? {
+        PopInput::Exchange {
+            attempt_id,
+            challenge,
+            flow_handle,
+        } => Ok(opening_pop_message_exchange(
+            &attempt_id,
+            &b64url_32(&challenge, "challenge")?,
+            &flow_handle,
+        )),
+        PopInput::Finish {
+            session_id,
+            pop_nonce,
+            intent_sha256,
+            action,
+        } => {
+            if IntentAction::parse(&action).is_none() {
+                return Err((ERR_DECODE, format!("unknown action '{action}'")));
+            }
+            if intent_sha256.len() != 64
+                || !intent_sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                return Err((ERR_DECODE, "intent_sha256 is not lowercase hex".into()));
+            }
+            Ok(opening_pop_message_finish(
+                &session_id,
+                &b64url_32(&pop_nonce, "pop_nonce")?,
+                &intent_sha256,
+                &action,
+            ))
+        }
+    })())
+}
+
+/// The intent digest of a sign request (§5.4): what the signer is about to do. Inputs: the PDF,
+/// the JSON `SignRequest` the page will sign with, and the action (`sign`, `decline` or
+/// `approve`, UTF-8). Result: UTF-8 JSON `{"intent_sha256", "base_sha256"}`. The request must
+/// stand for that action, and the envelope must take confirmation at opening.
+///
+/// # Safety
+/// Pointer/length pairs must describe readable memory.
+#[no_mangle]
+pub unsafe extern "C" fn signpdf_intent_digest(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    request_ptr: *const u8,
+    request_len: usize,
+    action_ptr: *const u8,
+    action_len: usize,
+) -> i32 {
+    let pdf = bytes(pdf_ptr, pdf_len);
+    let request = bytes(request_ptr, request_len);
+    let action = bytes(action_ptr, action_len);
+    use_host_clock();
+    finish((|| {
+        let request: SignRequest = parse_json(request, "sign request")?;
+        let action = std::str::from_utf8(action)
+            .ok()
+            .and_then(IntentAction::parse)
+            .ok_or_else(|| (ERR_DECODE, "unknown action".to_string()))?;
+        let (intent, base) =
+            intent_digest_for_request(pdf, &request, action).map_err(engine_err)?;
+        serde_json::to_vec(&serde_json::json!({"intent_sha256": intent, "base_sha256": base}))
+            .map_err(|e| (ERR_ENGINE, e.to_string()))
+    })())
+}
+
+/// The options of [`signpdf_sign_external_begin`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExternalOptions {
+    /// Base64 (standard, padded) of the key's 65-byte uncompressed SEC1 public key.
+    public_key: String,
+    /// Return only the increment (as [`signpdf_sign_increment`]).
+    #[serde(default)]
+    increment: bool,
+    /// Leave room for a signature timestamp (as [`signpdf_sign_for_timestamp`]); `opening-v1`
+    /// needs one.
+    #[serde(default)]
+    for_timestamp: bool,
+}
+
+/// The input of [`signpdf_sign_external_continue`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExternalAnswer {
+    handle: String,
+    /// Base64 of each signature (`r ‖ s`, 64 bytes, as WebCrypto gives it), in the order asked.
+    signatures: Vec<String>,
+}
+
+fn external_step(handle: String, session: ExternalSign, step: ExternalStep) -> (i32, Vec<u8>) {
+    match step {
+        ExternalStep::Done(pdf) => (OK, pdf),
+        ExternalStep::Sign(messages) => {
+            let messages: Vec<String> = messages.iter().map(|m| b64_encode_pub(m)).collect();
+            let json = serde_json::json!({"handle": handle, "messages": messages});
+            EXTERNAL.with(|e| e.borrow_mut().insert(handle, session));
+            (
+                NEED_SIGNATURES,
+                serde_json::to_vec(&json).unwrap_or_default(),
+            )
+        }
+    }
+}
+
+fn finish_external(outcome: Result<(i32, Vec<u8>), (i32, String)>) -> i32 {
+    match outcome {
+        Ok((code, bytes)) => {
+            let ok = finish(Ok(bytes));
+            if code == OK {
+                ok
+            } else {
+                code
+            }
+        }
+        Err(e) => finish(Err(e)),
+    }
+}
+
+/// Sign (or decline) with a key the module never holds, such as the page's non-extractable
+/// WebCrypto key of a confirmation at opening. Inputs: the PDF, the JSON `SignRequest` (with
+/// `opening`, or with the ID token of the `document` mode), and UTF-8 JSON `{"public_key",
+/// "increment"?, "for_timestamp"?}`. The status is [`NEED_SIGNATURES`] with the result
+/// `{"handle", "messages"}` (base64): sign each message (ECDSA P-256 with SHA-256) and pass the
+/// signatures to [`signpdf_sign_external_continue`]. Every answer is checked against the public
+/// key. The engine asks in a few rounds (two or three): what the revision holds first,
+/// the CMS signature last.
+///
+/// # Safety
+/// Pointer/length pairs must describe readable memory.
+#[no_mangle]
+pub unsafe extern "C" fn signpdf_sign_external_begin(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    request_ptr: *const u8,
+    request_len: usize,
+    options_ptr: *const u8,
+    options_len: usize,
+) -> i32 {
+    let pdf = bytes(pdf_ptr, pdf_len);
+    let request = bytes(request_ptr, request_len);
+    let options = bytes(options_ptr, options_len);
+    use_host_clock();
+    finish_external((|| {
+        let request: SignRequest = parse_json(request, "sign request")?;
+        let o: ExternalOptions = parse_json(options, "external signing options")?;
+        let key = public_key(&o.public_key)?;
+        if EXTERNAL.with(|e| e.borrow().len()) >= MAX_EXTERNAL {
+            return Err((
+                ERR_ENGINE,
+                format!("too many open external signings (max {MAX_EXTERNAL}); abort some first"),
+            ));
+        }
+        let (session, step) =
+            ExternalSign::begin(pdf, &key, &request, o.increment, o.for_timestamp)
+                .map_err(engine_err)?;
+        Ok(external_step(random_id(), session, step))
+    })())
+}
+
+/// The next step of [`signpdf_sign_external_begin`]: input UTF-8 JSON `{"handle",
+/// "signatures"}`. Status [`crate::OK`]: the result is the signed PDF (or the increment) and the
+/// handle is gone; [`NEED_SIGNATURES`]: another round, as from the start. A wrong signature ends
+/// the signing (start again).
+///
+/// # Safety
+/// Pointer/length pairs must describe readable memory.
+#[no_mangle]
+pub unsafe extern "C" fn signpdf_sign_external_continue(
+    json_ptr: *const u8,
+    json_len: usize,
+) -> i32 {
+    let json = bytes(json_ptr, json_len);
+    use_host_clock();
+    finish_external((|| {
+        let a: ExternalAnswer = parse_json(json, "external signatures")?;
+        let mut session = EXTERNAL
+            .with(|e| e.borrow_mut().remove(&a.handle))
+            .ok_or_else(|| {
+                (
+                    ERR_ENGINE,
+                    "unknown or finished external signing".to_string(),
+                )
+            })?;
+        let signatures = a
+            .signatures
+            .iter()
+            .map(|s| {
+                b64_decode_pub(s).map_err(|_| (ERR_DECODE, "a signature is not base64".into()))
+            })
+            .collect::<Result<Vec<_>, (i32, String)>>()?;
+        let step = session.next(&signatures).map_err(engine_err)?;
+        Ok(external_step(a.handle, session, step))
+    })())
+}
+
+/// Drop an open external signing: input UTF-8 JSON `{"handle"}`. Unknown handles are fine.
+///
+/// # Safety
+/// Pointer/length pairs must describe readable memory.
+#[no_mangle]
+pub unsafe extern "C" fn signpdf_sign_external_abort(json_ptr: *const u8, json_len: usize) -> i32 {
+    let json = bytes(json_ptr, json_len);
+    finish((|| {
+        let KeyHandle { handle } = parse_json(json, "external signing handle")?;
+        EXTERNAL.with(|e| e.borrow_mut().remove(&handle));
+        Ok(Vec::new())
+    })())
 }
 
 #[cfg(test)]
@@ -1551,5 +1870,162 @@ mod tests {
             String::from_utf8(result()).unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    fn vectors() -> serde_json::Value {
+        serde_json::from_str(include_str!("../../../spec/vectors/opening-v1.json")).unwrap()
+    }
+
+    #[test]
+    fn opening_nonce_and_key_proofs_match_the_vectors() {
+        let v = vectors();
+        let n = &v["nonce"];
+        let input = serde_json::to_vec(&serde_json::json!({
+            "tenant": n["tenant"], "envelope_id": n["envelope_id"], "signer_id": n["signer_id"],
+            "public_key": n["public_key"], "challenge": n["challenge"],
+            "challenge_expires_at": n["challenge_expires_at"],
+        }))
+        .unwrap();
+        assert_eq!(
+            unsafe { signpdf_opening_nonce(input.as_ptr(), input.len()) },
+            OK
+        );
+        assert_eq!(result(), n["nonce"].as_str().unwrap().as_bytes());
+
+        // A member the export does not know is refused, not ignored.
+        let mut extra: serde_json::Value = serde_json::from_slice(&input).unwrap();
+        extra["nonce"] = "x".into();
+        let extra = serde_json::to_vec(&extra).unwrap();
+        assert_eq!(
+            unsafe { signpdf_opening_nonce(extra.as_ptr(), extra.len()) },
+            ERR_DECODE
+        );
+
+        let p = &v["pop_exchange"];
+        let input = serde_json::to_vec(&serde_json::json!({
+            "step": "exchange", "attempt_id": p["attempt_id"], "challenge": p["challenge"],
+            "flow_handle": p["flow_handle"],
+        }))
+        .unwrap();
+        assert_eq!(
+            unsafe { signpdf_opening_pop_message(input.as_ptr(), input.len()) },
+            OK
+        );
+        assert_eq!(hex_of(&result()), p["message_hex"].as_str().unwrap());
+
+        let f = &v["pop_finish"];
+        let input = serde_json::to_vec(&serde_json::json!({
+            "step": "finish", "session_id": f["session_id"], "pop_nonce": f["pop_nonce"],
+            "intent_sha256": f["intent_sha256"], "action": f["action"],
+        }))
+        .unwrap();
+        assert_eq!(
+            unsafe { signpdf_opening_pop_message(input.as_ptr(), input.len()) },
+            OK
+        );
+        assert_eq!(hex_of(&result()), f["message_hex"].as_str().unwrap());
+    }
+
+    fn hex_of(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    #[test]
+    fn external_signing_over_the_abi() {
+        use p256::ecdsa::signature::Signer as _;
+        let source = signpdf_core::container::make_sample_pdf("WASM external signing");
+        let (key, nonce) = new_key(&source);
+        let (id_token, idp_jwk) = login("preparer@example.com", &nonce);
+        let request = serde_json::to_vec(&serde_json::json!({
+            "title": "External",
+            "signers": [signer("s1", "alice@example.com", 1)],
+            "fields": [field("f1", "s1")],
+            "policy": { "signing_order": "sequential", "allowed_signature_types": ["PAdES"] },
+            "id_token": id_token, "idp_jwk": idp_jwk, "audience": AUDIENCE,
+            "allowed_issuers": [ISSUER],
+        }))
+        .unwrap();
+        assert_eq!(call3(signpdf_prepare, &source, &request, &key), OK);
+        let prepared = result();
+
+        // The page's key: the module never sees its secret.
+        let secret = sha256_hex(b"external-signing-over-the-abi");
+        let k = p256::ecdsa::SigningKey::from_slice(&hex_decode(&secret)).unwrap();
+        let public = k.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+        let nonce = signpdf_core::compute_nonce(&public, &sha256_hex(&prepared));
+        let (id_token, idp_jwk) = login("alice@example.com", &nonce);
+        let req = serde_json::to_vec(&serde_json::json!({
+            "id_token": id_token, "idp_jwk": idp_jwk, "audience": AUDIENCE,
+            "allowed_issuers": [ISSUER],
+        }))
+        .unwrap();
+        let options =
+            serde_json::to_vec(&serde_json::json!({ "public_key": b64_encode_pub(&public) }))
+                .unwrap();
+
+        // A wrong signature ends the signing.
+        assert_eq!(
+            call3(signpdf_sign_external_begin, &prepared, &req, &options),
+            NEED_SIGNATURES
+        );
+        let step = json_result();
+        let wrong = serde_json::to_vec(&serde_json::json!({
+            "handle": step["handle"],
+            "signatures": step["messages"].as_array().unwrap().iter()
+                .map(|_| b64_encode_pub(&[1u8; 64])).collect::<Vec<_>>(),
+        }))
+        .unwrap();
+        assert_ne!(
+            unsafe { signpdf_sign_external_continue(wrong.as_ptr(), wrong.len()) },
+            OK
+        );
+        assert_ne!(
+            unsafe { signpdf_sign_external_continue(wrong.as_ptr(), wrong.len()) },
+            NEED_SIGNATURES,
+            "the handle is gone"
+        );
+
+        let mut code = call3(signpdf_sign_external_begin, &prepared, &req, &options);
+        let mut rounds = 0;
+        while code == NEED_SIGNATURES {
+            rounds += 1;
+            assert!(rounds <= 4);
+            let step = json_result();
+            let signatures: Vec<String> = step["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| {
+                    let msg = b64_decode_pub(m.as_str().unwrap()).unwrap();
+                    let sig: p256::ecdsa::Signature = k.sign(&msg);
+                    b64_encode_pub(&sig.to_bytes())
+                })
+                .collect();
+            let answer = serde_json::to_vec(
+                &serde_json::json!({ "handle": step["handle"], "signatures": signatures }),
+            )
+            .unwrap();
+            code = unsafe { signpdf_sign_external_continue(answer.as_ptr(), answer.len()) };
+        }
+        assert_eq!(code, OK, "{}", String::from_utf8_lossy(&result()));
+        assert!((2..=3).contains(&rounds));
+        let signed = result();
+
+        let mut trust = TrustStore::empty();
+        trust.add_jwks(ISSUER, &shared_es256().jwks());
+        trust.add_audience(ISSUER, AUDIENCE);
+        let trust = trust.to_json().unwrap().into_bytes();
+        let code =
+            unsafe { signpdf_verify(signed.as_ptr(), signed.len(), trust.as_ptr(), trust.len()) };
+        assert_eq!(code, OK);
+        let report = json_result();
+        assert_eq!(report["valid"], true, "{report:#}");
+    }
+
+    fn hex_decode(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
     }
 }

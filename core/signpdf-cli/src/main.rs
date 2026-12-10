@@ -571,6 +571,8 @@ impl SignerSpecJson {
             }
         });
         IdentityPolicy {
+            confirm_at_signing: false,
+            pin: None,
             allowed_issuers: self.allowed_issuers.clone(),
             required_email,
             required_domain: self.required_domain.clone(),
@@ -1172,6 +1174,7 @@ fn cmd_prepare(
     let token = obtain_identity(method, &preparer_key, &sha256_hex(&pdf))?;
 
     let request = PrepareRequest {
+        opening: None,
         title: spec.title,
         signers,
         fields: spec.fields,
@@ -1472,6 +1475,51 @@ fn cmd_login(provider_name: &str, client_id: Option<String>, issuer: Option<Stri
     Ok(())
 }
 
+/// When the signer confirmed who they are (envelope schema 14), in the verifiers' words.
+fn binding_line(s: &signpdf_core::SignatureStatus) -> Option<String> {
+    let b = &s.binding;
+    match b.mode.as_str() {
+        "" => None,
+        "document" => Some("Confirmed at signing.".into()),
+        "opening-v1" => Some(match (s.valid, &b.confirmed_at, &b.timestamped_at) {
+            (true, Some(a), Some(stamped)) => {
+                let n = b.minutes_between.unwrap_or(0);
+                let delta = if b.timing.as_deref() == Some("within-clock-tolerance") {
+                    "at about the same time as the confirmation (within normal clock differences)"
+                        .to_string()
+                } else if n >= 2 {
+                    format!("{n} minutes later")
+                } else if n == 1 {
+                    "1 minute later".into()
+                } else {
+                    "less than a minute later".into()
+                };
+                format!(
+                    "Confirmed with {} when the document was opened (recorded by {} at {a}). \
+                     Signature timestamped at {stamped}, {delta}.",
+                    b.confirmed_with.as_deref().unwrap_or("?"),
+                    b.attestor.as_deref().unwrap_or("?"),
+                )
+            }
+            _ => {
+                let why = if !s.valid {
+                    "the confirmation does not pass its checks."
+                } else if b.attestor_trust.as_deref().is_some_and(|t| t != "trusted") {
+                    "the service that recorded the confirmation is not one this verifier trusts."
+                } else if b.time_trust.as_deref() == Some("no-trusted-time") {
+                    "the signature has no trusted timestamp."
+                } else {
+                    "the confirmation does not pass its checks."
+                };
+                format!(
+                    "Confirmed when the document was opened, but this verifier does not count it: {why}"
+                )
+            }
+        }),
+        other => Some(format!("unknown binding mode '{other}'")),
+    }
+}
+
 fn print_status(label: &str, s: &signpdf_core::SignatureStatus) {
     println!(
         "    [{}] {:<9} {} {}  {}",
@@ -1494,6 +1542,9 @@ fn print_status(label: &str, s: &signpdf_core::SignatureStatus) {
             level.name(),
             basis.join("; ")
         );
+    }
+    if let Some(line) = binding_line(s) {
+        println!("         binding  : {line}");
     }
     println!(
         "         time     : {} ({})   code: {}",
@@ -2157,6 +2208,7 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
     let preparer_key = KeyPair::generate();
     let prep_dev = mint_dev_identity(&preparer_key, &sha256_hex(&pdf), alice_email, false)?;
     let request = PrepareRequest {
+        opening: None,
         title: "Mutual NDA".into(),
         signers: vec![
             SignerSpec {
@@ -2617,6 +2669,7 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
         false,
     )?;
     let request = PrepareRequest {
+        opening: None,
         title: "Services agreement with schedules".into(),
         signers: vec![
             SignerSpec {
@@ -3129,6 +3182,7 @@ mod tests {
         let pk = KeyPair::generate();
         let prep = mint_dev_identity(&pk, &sha256_hex(&pdf), "alice@example.com", false).unwrap();
         let request = PrepareRequest {
+            opening: None,
             title: "Live TSA".into(),
             signers: vec![SignerSpec {
                 id: "s1".into(),

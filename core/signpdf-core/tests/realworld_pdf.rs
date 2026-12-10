@@ -159,6 +159,7 @@ fn two_signer_request(pdf: &[u8]) -> (KeyPair, PrepareRequest) {
         &compute_nonce(&key.public_sec1(), &sha256_hex(pdf)),
     );
     let req = PrepareRequest {
+        opening: None,
         title: "Real-world NDA".to_string(),
         signers: vec![
             SignerSpec {

@@ -69,9 +69,10 @@ fn without_a_link_nothing_is_written_or_reported() {
 }
 
 #[test]
-fn a_signer_who_changes_the_link_leaves_the_document_valid_and_the_change_ignored() {
-    // The link is outside the prepared terms: changing it is not a breach of what was agreed,
-    // but nobody is sent where a signer pointed it.
+fn a_signer_who_changes_the_link_fails_their_revision_and_the_change_is_ignored() {
+    // The link is outside the prepared terms, and nobody is sent where a signer pointed it.
+    // From envelope schema 14 a signer revision may hold only what the engine writes for it
+    // (the closed set of changes), so changing the link also fails the revision.
     let prepared = prepared_with(Some(LINK)).unwrap();
     for forged in [Some("https://phishing.example/login"), None] {
         let (k, r) = signer_request("alice@example.com", &prepared, "");
@@ -80,7 +81,15 @@ fn a_signer_who_changes_the_link_leaves_the_document_valid_and_the_change_ignore
         })
         .unwrap();
         let report = verify(&signed, &trust()).unwrap();
-        assert!(report.valid, "{:?}", report.messages);
+        assert!(!report.valid);
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.code == "increment_not_allowed"),
+            "{:?}",
+            report.messages
+        );
         assert_eq!(report.service_link.as_deref(), Some(LINK));
         let warnings = link_warnings(&report);
         assert_eq!(warnings.len(), 1, "{:?}", report.warnings);
@@ -89,7 +98,7 @@ fn a_signer_who_changes_the_link_leaves_the_document_valid_and_the_change_ignore
 }
 
 #[test]
-fn a_link_a_signer_adds_is_not_reported() {
+fn a_link_a_signer_adds_is_not_reported_and_fails_the_revision() {
     let prepared = prepared_with(None).unwrap();
     let (k, r) = signer_request("alice@example.com", &prepared, "");
     let signed = sign_malicious(&prepared, &k, &r, false, &|env| {
@@ -97,7 +106,7 @@ fn a_link_a_signer_adds_is_not_reported() {
     })
     .unwrap();
     let report = verify(&signed, &trust()).unwrap();
-    assert!(report.valid, "{:?}", report.messages);
+    assert!(!report.valid, "{:?}", report.messages);
     assert_eq!(report.service_link, None);
     assert_eq!(link_warnings(&report).len(), 1, "{:?}", report.warnings);
 }

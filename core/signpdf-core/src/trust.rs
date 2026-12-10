@@ -323,6 +323,34 @@ pub struct TrustStore {
     /// Timestamp authority certificates distrusted from a time ([`TsaDistrust`]). Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tsa_distrusted: Vec<TsaDistrust>,
+    /// The services trusted to attest a confirmed-at-opening binding (envelope schema 14,
+    /// [`crate::opening`]): each signs the manifests of its grants with its evidence keys. Each
+    /// environment's trust list names only its own attestor. An attestor key is never accepted as
+    /// an issuer key, and an issuer key never as an attestor key. Absent: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attestors: Vec<TrustedAttestor>,
+}
+
+/// A service trusted to attest confirmed-at-opening bindings ([`crate::opening`]): its id (the
+/// `iss` of its manifests and the `attestor` of its exchange records, also written into the
+/// prepared terms), its evidence keys with their windows, and the client registrations it uses
+/// with each shared identity provider (the expected `aud` of an opening token).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TrustedAttestor {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub keys: Vec<PinnedKey>,
+    #[serde(default)]
+    pub clients: Vec<crate::opening::ClientRegistration>,
+    /// Always true in effect: a manifest counts only under a trusted signature timestamp.
+    #[serde(default = "always_true")]
+    pub requires_trusted_time: bool,
+}
+
+fn always_true() -> bool {
+    true
 }
 
 /// How a verifier's trust store regards one identity token.
@@ -359,6 +387,9 @@ pub enum IdentityTrust {
     /// outside the engine's rules, or an issuer the verifier's trust store counts as weaker than
     /// the signing host did).
     InsufficientLevel,
+    /// A confirmed-at-opening signature (envelope schema 14) whose manifest's attestor is not in
+    /// the verifier's trust store, or whose key is not one of its evidence keys.
+    UnknownAttestor,
 }
 
 impl IdentityTrust {
@@ -380,11 +411,12 @@ impl IdentityTrust {
             IdentityTrust::DistrustedKey => "distrusted-key",
             IdentityTrust::AlgorithmNotAccepted => "algorithm-not-accepted",
             IdentityTrust::InsufficientLevel => "insufficient-level",
+            IdentityTrust::UnknownAttestor => "unknown-attestor",
         }
     }
 
     /// Every value.
-    pub const ALL: [IdentityTrust; 10] = [
+    pub const ALL: [IdentityTrust; 11] = [
         IdentityTrust::Trusted,
         IdentityTrust::InsecureDev,
         IdentityTrust::UnknownIssuer,
@@ -395,6 +427,7 @@ impl IdentityTrust {
         IdentityTrust::DistrustedKey,
         IdentityTrust::AlgorithmNotAccepted,
         IdentityTrust::InsufficientLevel,
+        IdentityTrust::UnknownAttestor,
     ];
 
     /// The value [`IdentityTrust::as_str`] gives (`None` for anything else).
@@ -440,6 +473,9 @@ impl IdentityTrust {
             IdentityTrust::InsufficientLevel => format!(
                 "the identity from {issuer} does not reach the assurance level, or carry the \
                  evidence, its slot requires"
+            ),
+            IdentityTrust::UnknownAttestor => format!(
+                "the service that recorded the confirmation at opening ({issuer}) is not one this verifier trusts, or its key is not a known evidence key"
             ),
         }
     }
@@ -547,6 +583,7 @@ impl TrustStore {
             allow_insecure_dev_issuer: false,
             algorithm_policy: None,
             tsa_distrusted: Vec::new(),
+            attestors: Vec::new(),
         }
     }
 
@@ -781,6 +818,55 @@ impl TrustStore {
         for d in &other.tsa_distrusted {
             self.narrow_tsa_distrust(d.clone());
         }
+        for a in &other.attestors {
+            match self.attestors.iter_mut().find(|x| x.id == a.id) {
+                None => self.attestors.push(a.clone()),
+                Some(entry) => {
+                    for key in &a.keys {
+                        let tp = jwk_thumbprint(key).ok();
+                        match entry
+                            .keys
+                            .iter_mut()
+                            .find(|k| tp.is_some() && jwk_thumbprint(k).ok() == tp)
+                        {
+                            Some(k) => k.window = k.window.narrowed(&key.window),
+                            None => entry.keys.push(key.clone()),
+                        }
+                    }
+                    for c in &a.clients {
+                        if !entry.clients.contains(c) {
+                            entry.clients.push(c.clone());
+                        }
+                    }
+                    if entry.name.is_empty() {
+                        entry.name = a.name.clone();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether `jwk` is pinned as an evidence key of any attestor (such a key never vouches for
+    /// an identity token).
+    pub fn is_attestor_key(&self, jwk: &Jwk) -> bool {
+        let Ok(tp) = jwk_thumbprint(jwk) else {
+            return false;
+        };
+        self.attestors
+            .iter()
+            .flat_map(|a| &a.keys)
+            .any(|k| jwk_thumbprint(k).is_ok_and(|x| x == tp))
+    }
+
+    /// Whether `jwk` is pinned for any identity provider (such a key never signs a manifest).
+    pub fn is_issuer_key(&self, jwk: &Jwk) -> bool {
+        let Ok(tp) = jwk_thumbprint(jwk) else {
+            return false;
+        };
+        self.issuers
+            .iter()
+            .flat_map(|i| &i.keys)
+            .any(|k| jwk_thumbprint(k).is_ok_and(|x| x == tp))
     }
 
     /// Add `entry`, or move an existing entry for the same certificate to the earlier of the two
@@ -994,6 +1080,9 @@ impl TrustStore {
         let Ok(tp) = jwk_thumbprint(jwk) else {
             return IdentityCheck::plain(IdentityTrust::UnknownKey, iss);
         };
+        if self.is_attestor_key(jwk) {
+            return IdentityCheck::plain(IdentityTrust::UnknownKey, iss);
+        }
         let mut audience_ok = false;
         let mut pinned = false;
         let mut window: Option<KeyWindow> = None;
@@ -1036,7 +1125,7 @@ impl TrustStore {
 }
 
 /// Judge a pinned key's window against the time evidence.
-fn check_window(
+pub(crate) fn check_window(
     iss: &str,
     window: &KeyWindow,
     needs_time: bool,

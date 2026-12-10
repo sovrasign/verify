@@ -193,6 +193,8 @@ fn identity_policy() -> impl Strategy<Value = IdentityPolicy> {
                 min_level,
                 required_methods,
             )| IdentityPolicy {
+                confirm_at_signing: false,
+                pin: None,
                 allowed_issuers,
                 required_email,
                 required_domain,
@@ -322,6 +324,7 @@ fn signature_record() -> impl Strategy<Value = SignatureRecord> {
                     initials,
                 ),
             )| SignatureRecord {
+                binding: None,
                 kind,
                 signer_id,
                 fingerprint,
@@ -498,6 +501,7 @@ fn envelope() -> impl Strategy<Value = Envelope> {
                     stamp,
                 ),
             )| Envelope {
+                opening: None,
                 schema_version,
                 envelope_id,
                 title,
@@ -627,6 +631,7 @@ proptest! {
         let orders: Vec<u32> = slots.iter().map(|s| s.0).collect();
         let status: Vec<SignerStatus> = slots.iter().map(|s| s.1).collect();
         let env = Envelope {
+            opening: None,
             schema_version: signpdf_core::SCHEMA_VERSION,
             envelope_id: "e".into(),
             title: "t".into(),

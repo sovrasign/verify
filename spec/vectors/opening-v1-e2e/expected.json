@@ -1,0 +1,32 @@
+{
+  "description": "Frozen end-to-end case of a signature confirmed at opening (opening-v1, envelope schema 14), made by the hosted service's local end-to-end run on 2026-12-08 (Run 63) with engine acb88d1: test names and example.test addresses only. The attestor (http://127.0.0.1:8093) signed with an in-memory test key of that one run; its public key in trust.json was recovered from the manifest's ES256 signature and matches the manifest's kid (the RFC 7638 thumbprint). The identity providers are test issuers pinned from the keys archived in the document; the signature timestamp is a real DigiCert one (trusted through the well-known DigiCert root). Verify signed.pdf with trust.json: the report must match below.",
+  "sha256": "9990c13e0bc217cc69180dd9f0bc9936ebb37a10ec35e7ea8a3fad9cdc2f2a5e",
+  "valid": true,
+  "integrity_ok": true,
+  "identities_trusted": true,
+  "messages": [],
+  "signer": {
+    "signer_id": "s1",
+    "valid": true,
+    "identity_trust": "trusted",
+    "level": "L1",
+    "time_source": "tsa",
+    "binding": {
+      "mode": "opening-v1",
+      "confirmed_at": "2026-12-08T03:01:56Z",
+      "confirmed_at_basis": "attestor",
+      "confirmed_with": "http://127.0.0.1:8093/v1/idp",
+      "timestamped_at": "2026-12-08T03:01:58Z",
+      "minutes_between": 0,
+      "timing": "after",
+      "attestor": "http://127.0.0.1:8093",
+      "attestor_trust": "trusted",
+      "time_trust": "trusted"
+    }
+  },
+  "without_the_attestor": {
+    "valid": false,
+    "integrity_ok": true,
+    "identity_trust": "unknown-attestor"
+  }
+}

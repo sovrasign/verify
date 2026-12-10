@@ -494,7 +494,7 @@ fn array_of<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a Vec<Object>> {
 
 /// The `(key, value)` pairs of a name tree (ISO 32000-1 §7.9.6), in tree order, read without
 /// recursion and with a bound on the nodes visited.
-fn name_tree(doc: &Document, root: &Object) -> Vec<(Vec<u8>, Object)> {
+pub(crate) fn name_tree(doc: &Document, root: &Object) -> Vec<(Vec<u8>, Object)> {
     let mut out = Vec::new();
     let mut todo = vec![root];
     let mut seen: HashSet<ObjectId> = HashSet::new();
@@ -525,6 +525,105 @@ fn name_tree(doc: &Document, root: &Object) -> Vec<(Vec<u8>, Object)> {
         }
     }
     out
+}
+
+/// The most entries [`name_tree_strict`] reads.
+pub(crate) const MAX_NAME_TREE_ENTRIES: usize = 100_000;
+
+/// The `(key, value)` pairs of a name tree, in tree order, or why they cannot all be read the
+/// one way every reader reads them: unlike [`name_tree`], which skips what it cannot read, this
+/// fails on a node that is not a dictionary, is reached twice, or holds both `/Names` and `/Kids`
+/// (or neither); a `/Names` or `/Kids` that is not an array; an odd `/Names`; a key that is not a
+/// string; keys not in strictly increasing order; a `/Limits` that is not the first and last key
+/// under its node; nodes nested deeper than 64, or more than [`MAX_NODES`] nodes or
+/// [`MAX_NAME_TREE_ENTRIES`] entries. A tree rewritten from it then keeps every entry a viewer
+/// could find, and finds no entry a viewer could not.
+pub(crate) fn name_tree_strict(
+    doc: &Document,
+    root: &Object,
+) -> std::result::Result<Vec<(Vec<u8>, Object)>, &'static str> {
+    struct Walk<'a> {
+        doc: &'a Document,
+        out: Vec<(Vec<u8>, Object)>,
+        seen: HashSet<ObjectId>,
+        nodes: usize,
+    }
+    fn node(w: &mut Walk, obj: &Object, depth: usize) -> std::result::Result<(), &'static str> {
+        w.nodes += 1;
+        if w.nodes > MAX_NODES || depth > 64 {
+            return Err("it is too large or too deep");
+        }
+        if let Object::Reference(id) = obj {
+            if !w.seen.insert(*id) {
+                return Err("a node appears twice");
+            }
+        }
+        let doc = w.doc;
+        let Some(dict) = dict_of(doc, obj) else {
+            return Err("a node is not a dictionary");
+        };
+        let first = w.out.len();
+        match (dict.get(b"Names").ok(), dict.get(b"Kids").ok()) {
+            (Some(names), None) => {
+                let Some(names) = array_of(doc, names) else {
+                    return Err("a /Names is not an array");
+                };
+                if names.len() % 2 != 0 {
+                    return Err("a /Names has an odd number of items");
+                }
+                if w.out.len() + names.len() / 2 > MAX_NAME_TREE_ENTRIES {
+                    return Err("it has too many entries");
+                }
+                for pair in names.chunks(2) {
+                    let Some(Object::String(key, _)) = deref(doc, &pair[0]) else {
+                        return Err("a key is not a string");
+                    };
+                    if w.out.last().is_some_and(|(k, _)| k >= key) {
+                        return Err("its keys are not in increasing order");
+                    }
+                    w.out.push((key.clone(), pair[1].clone()));
+                }
+            }
+            (None, Some(kids)) => {
+                let Some(kids) = array_of(doc, kids) else {
+                    return Err("a /Kids is not an array");
+                };
+                if w.nodes + kids.len() > MAX_NODES {
+                    return Err("it is too large or too deep");
+                }
+                for kid in kids {
+                    node(w, kid, depth + 1)?;
+                }
+            }
+            _ => return Err("a node holds both /Names and /Kids, or neither"),
+        }
+        if let Ok(limits) = dict.get(b"Limits") {
+            let range = array_of(doc, limits).and_then(|l| match l.as_slice() {
+                [lo, hi] => match (deref(doc, lo), deref(doc, hi)) {
+                    (Some(Object::String(lo, _)), Some(Object::String(hi, _))) => Some((lo, hi)),
+                    _ => None,
+                },
+                _ => None,
+            });
+            let under = &w.out[first..];
+            let fits = match (range, under.first(), under.last()) {
+                (Some((lo, hi)), Some(a), Some(z)) => *lo == a.0 && *hi == z.0,
+                _ => false,
+            };
+            if !fits {
+                return Err("a /Limits is not the first and last key under its node");
+            }
+        }
+        Ok(())
+    }
+    let mut w = Walk {
+        doc,
+        out: Vec::new(),
+        seen: HashSet::new(),
+        nodes: 0,
+    };
+    node(&mut w, root, 0)?;
+    Ok(w.out)
 }
 
 /// A document's named destinations: the name tree `/Names /Dests` (keyed by strings) and the

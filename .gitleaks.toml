@@ -18,4 +18,7 @@ paths = [
   # Fuzz inputs that found a bug are mutated copies of those reports' envelopes, so they quote
   # the same test issuer's tokens (core/fuzz/regressions/, replayed by tests/fuzz_regressions.rs).
   '''^core/fuzz/regressions/[^/]+/[^/]+$''',
+  # The frozen opening-v1 vector holds placeholder identity values, not tokens of any issuer: its
+  # id_token is the three-part stub {"alg":"ES256"}.{}."sig", which only feeds the identity hash.
+  '''^spec/vectors/opening-v1\.json$''',
 ]
