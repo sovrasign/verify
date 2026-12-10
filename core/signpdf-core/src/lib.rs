@@ -64,6 +64,7 @@ pub mod messages;
 pub mod model;
 pub mod numbers;
 pub mod oidc;
+pub mod opening;
 pub mod pades;
 pub mod pattern;
 mod placement;
@@ -129,7 +130,24 @@ pub use model::{
 };
 pub use oidc::{
     compute_nonce, peek_issuer, verify_id_token, Assessment, Basis, IdentityPolicy, IssuerKind,
-    Jwk, Jwks, Level, Method, Validation, VerifiedIdentity,
+    Jwk, Jwks, Level, Method, SubjectPin, Validation, VerifiedIdentity,
+};
+// Confirmed at opening (envelope schema 14): the nonce, the key proofs, the exchange record, the
+// identity part, the manifest, the token predicate, the intent digest, the revision check and the
+// external-key steps.
+pub use opening::{
+    appearance_sha256, intent_digest_for_request, intent_digest_of_revision, intent_sha256,
+    opening_grant_expiry, opening_identity_digest, opening_manifest_assemble,
+    opening_manifest_check, opening_manifest_decode, opening_manifest_signing_input, opening_nonce,
+    opening_pop_message_exchange, opening_pop_message_finish, opening_pop_verify,
+    opening_token_check, opening_tuple, p256_sec1_check, signer_increment_check, BindingReport,
+    ClientRegistration, ExternalSign, ExternalStep, IdentityBinding, Intent, IntentAction,
+    IntentAttachment, OpeningExchange, OpeningIdentity, OpeningLimits, OpeningManifestClaims,
+    OpeningSigningInput, OpeningTerms, OpeningTuple, TokenProfile, TokenRules,
+    VerifiedOpeningToken, BINDING_DOCUMENT, BINDING_OPENING_V1, OPENING_ABSOLUTE_SECS,
+    OPENING_ATTESTED_V1, OPENING_CHALLENGE_SECS, OPENING_EXCHANGE_TYP, OPENING_GRANT_SECS,
+    OPENING_IDLE_SECS, OPENING_MANIFEST_TYP, OPENING_MAX_AGE_SECS, OPENING_MIN_GRANT_SECS,
+    OPENING_SKEW_SECS, OPENING_TOKEN_MARGIN_SECS,
 };
 pub use pades::{
     appended, audit_increment, pades_sign, pades_sign_increment, pades_sign_with, pades_verify,
@@ -141,7 +159,8 @@ pub use pades::{
 pub use timestamp::{TimestampInfo, TimestampToken};
 pub use trust::{
     IdentityCheck, IdentityTrust, KeyWindow, PinnedKey, PublishedJwks, SigningTimeEvidence,
-    TrustStore, TrustedIssuer, TsaDistrust, SIGNPDF_GOOGLE_CLIENT_ID, SIGNPDF_MICROSOFT_CLIENT_ID,
+    TrustStore, TrustedAttestor, TrustedIssuer, TsaDistrust, SIGNPDF_GOOGLE_CLIENT_ID,
+    SIGNPDF_MICROSOFT_CLIENT_ID,
 };
 // The signature-timestamp steps of the workflow, which apply the envelope's timestamp policy
 // (`pades::signature_timestamp_digest` and `pades::embed_signature_timestamp` do not), and the
@@ -178,9 +197,12 @@ pub use workflow::{
 /// lets each signer choose their initials (rule `signer-v1`, [`initials`]): 1 to 3 letters kept
 /// in their own signature record and stamped in their further initials fields; v13 adds
 /// attachment fields ([`attachments`]): files a signer embeds in their own revision, named with
-/// their size, type and SHA-256 in the field's value.
+/// their size, type and SHA-256 in the field's value; v14 adds the confirmed-at-opening binding
+/// ([`opening`]: a record's `binding`, the prepared `opening` terms, a slot's `pin` and
+/// `confirm_at_signing`), checks a slot's pin in both binding modes, and holds every signer
+/// revision to the increment the engine regenerates from its inputs.
 /// See [`schema`] for the versions this build reads.
-pub const SCHEMA_VERSION: u32 = 13;
+pub const SCHEMA_VERSION: u32 = 14;
 
 /// Register the clock the engine reads on `wasm32-unknown-unknown`, which has none of its own
 /// (`std::time::SystemTime::now` traps there). The browser signer registers the page's
@@ -201,9 +223,41 @@ pub(crate) mod util {
     #[cfg(target_arch = "wasm32")]
     pub(crate) static WASM_CLOCK: std::sync::OnceLock<fn() -> i64> = std::sync::OnceLock::new();
 
+    thread_local! {
+        /// A clock frozen for the length of one signing operation ([`frozen`]): a signer
+        /// revision of envelope schema 14 reads one time for its record, audit entry, certificate
+        /// and signature dictionary, so that the same inputs always give the same increment (the
+        /// external-key steps and the verifier's regeneration rely on it).
+        static FROZEN: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Run `f` with the engine's clock frozen at `t` (Unix seconds) on this thread, then restore
+    /// the clock as it was. A signing step that freezes the clock at the current (frozen) time
+    /// keeps it; the verifier's rebuilding of an earlier revision, inside a signing operation's
+    /// integrity check, reads that revision's own time.
+    pub(crate) fn frozen<R>(t: i64, f: impl FnOnce() -> R) -> R {
+        struct Restore(Option<i64>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let previous = self.0;
+                FROZEN.with(|c| c.set(previous));
+            }
+        }
+        let _restore = Restore(FROZEN.with(|c| c.replace(Some(t))));
+        f()
+    }
+
+    /// The frozen time, while a signing operation has frozen the clock.
+    pub(crate) fn frozen_now() -> Option<i64> {
+        FROZEN.with(|c| c.get())
+    }
+
     /// Current UTC time from the device clock (on wasm32, the clock the host registered with
-    /// [`crate::set_wasm_clock`]).
+    /// [`crate::set_wasm_clock`]), or the frozen one ([`frozen`]).
     fn now_utc() -> OffsetDateTime {
+        if let Some(t) = frozen_now() {
+            return OffsetDateTime::from_unix_timestamp(t).unwrap_or(OffsetDateTime::UNIX_EPOCH);
+        }
         #[cfg(target_arch = "wasm32")]
         {
             let now = WASM_CLOCK

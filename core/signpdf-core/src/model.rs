@@ -412,6 +412,13 @@ pub struct SignatureRecord {
     /// write it. Absent before version 12, whose rules derive the letters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initials: Option<String>,
+    /// From envelope schema version 14: how the record's ID token is bound to the signature
+    /// ([`crate::opening::IdentityBinding`]). Absent: the `document` binding (the token's nonce is
+    /// `H(public_key ‖ doc_digest)`). `opening-v1`: the signer confirmed who they are when they
+    /// opened the document, and the token's nonce names this record's key and a service
+    /// challenge ([`crate::opening`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<crate::opening::IdentityBinding>,
 }
 
 /// Actions recorded in the append-only audit log.
@@ -671,6 +678,12 @@ pub struct Envelope {
     /// box ([`crate::workflow::LEGACY_STAMP_WORD`], [`StampColor::Yellow`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamp: Option<IdStamp>,
+    /// From envelope schema version 14: the terms of confirming at opening
+    /// ([`crate::opening::OpeningTerms`]): the tenant and attestor the envelope was prepared under,
+    /// whether nothing of the document is shown before the signer confirms who they are, and the
+    /// client registrations of the tenant's own identity providers. Part of the prepared terms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening: Option<crate::opening::OpeningTerms>,
 }
 
 /// The colour of the document-ID stamp, from a fixed palette so that every stamp keeps its dark

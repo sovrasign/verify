@@ -36,7 +36,7 @@ use der::asn1::OctetString;
 use der::{Decode, Encode, SliceReader};
 use lopdf::{Dictionary, Document, Object, ObjectId, StringFormat};
 use p256::ecdsa::signature::Verifier;
-use p256::ecdsa::{DerSignature, SigningKey, VerifyingKey};
+use p256::ecdsa::{DerSignature, VerifyingKey};
 use sha2::{Digest, Sha256};
 
 use crate::digest::{absorb, DocumentDigests};
@@ -328,6 +328,12 @@ pub struct SignOptions<'a> {
     /// Further files written into the same increment after `embed` (a signer's attachments,
     /// [`crate::attachments`]), each also covered by the signature.
     pub files: Vec<EmbeddedFile>,
+    /// The names to list `files` under in the catalog's `/Names /EmbeddedFiles` tree, one per
+    /// file (a signer's attachments, [`crate::attachments::display_name`]), so that PDF viewers
+    /// show them; each also becomes its file specification's `/UF`. A name the tree already
+    /// holds is numbered ([`crate::attachments::listed_name`]). Empty: the files are not listed
+    /// (the catalog is left as it is, and `/UF` is `/F`).
+    pub file_labels: Vec<String>,
     /// Field values to draw as read-only annotations in the same increment.
     pub field_texts: Vec<FieldText>,
     /// When set, a PAdES B-T signature timestamp is embedded.
@@ -443,12 +449,68 @@ pub(crate) fn load_for_inspection(pdf: &[u8], images: ImageBytes) -> lopdf::Resu
     Document::load_mem_with_options(pdf, lopdf::LoadOptions::with_filter(f)).map(Inspected)
 }
 
+thread_local! {
+    /// The `/Contents` size a rebuild reserves: the revision's own ([`with_contents_hex_len`]).
+    static CONTENTS_HEX_LEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Whether a signer's attachments are listed in the catalog ([`with_file_listing`]).
+    static LIST_FILES: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Run `f` listing a signer's attachments in the catalog's `/Names /EmbeddedFiles` tree, or not,
+/// as the revision being rebuilt did (`opening_flow::rebuild_check`): revisions written before
+/// the engine listed them (December 2026) leave the catalog untouched, and keep verifying.
+pub(crate) fn with_file_listing<R>(list: bool, f: impl FnOnce() -> R) -> R {
+    let saved = LIST_FILES.with(|c| c.replace(list));
+    let out = f();
+    LIST_FILES.with(|c| c.set(saved));
+    out
+}
+
+/// Whether signing lists a signer's attachments in the catalog (true, but in a rebuild of a
+/// revision that did not, [`with_file_listing`]).
+pub(crate) fn lists_files() -> bool {
+    LIST_FILES.with(|c| c.get())
+}
+
+/// Run `f` reserving `hex_len` characters for `/Contents`, as the revision being rebuilt did
+/// (`opening_flow::rebuild_check`). The size is otherwise taken from a trial signature, and a
+/// rebuild's trial is not the signing's: its host key hands out placeholders for the certificate
+/// and the CMS, which are shorter than real signatures, so the rounding can differ.
+pub(crate) fn with_contents_hex_len<R>(hex_len: usize, f: impl FnOnce() -> R) -> R {
+    let saved = CONTENTS_HEX_LEN.with(|c| c.replace(Some(hex_len)));
+    let out = f();
+    CONTENTS_HEX_LEN.with(|c| c.set(saved));
+    out
+}
+
+/// Whether the engine reserves `/Contents` of `hex_len` characters: a whole number of rounding
+/// steps, at most the room for a signature timestamp.
+pub(crate) fn is_reserved_contents_hex_len(hex_len: usize) -> bool {
+    hex_len > 0
+        && hex_len <= CONTENTS_HEX_LEN_TIMESTAMPED
+        && hex_len.is_multiple_of(CONTENTS_ROUND_HEX)
+}
+
 #[cfg(any(test, feature = "test-issuer"))]
 thread_local! {
     /// Objects a modified signing client writes into its own revision, under the signature
     /// ([`crate::workflow::testing::sign_with_extra_objects`]). Empty except in that call.
     pub(crate) static EXTRA_OBJECTS: std::cell::RefCell<Vec<(u32, Vec<u8>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Run `f` without the objects a test's modified client adds (the verifier's rebuilding of an
+/// earlier revision, inside that client's own integrity check, writes what the engine writes).
+pub(crate) fn without_extra_objects<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(any(test, feature = "test-issuer"))]
+    {
+        let saved = EXTRA_OBJECTS.with(|e| std::mem::take(&mut *e.borrow_mut()));
+        let out = f();
+        EXTRA_OBJECTS.with(|e| *e.borrow_mut() = saved);
+        out
+    }
+    #[cfg(not(any(test, feature = "test-issuer")))]
+    f()
 }
 
 /// What [`load_for_inspection`] does to each object lopdf reads: the bytes of an image XObject
@@ -788,6 +850,35 @@ pub fn pades_sign_increment(
             Object::Reference(acroform_id),
         );
     }
+    // A signer's attachments are listed in the catalog's attachment tree, so viewers show them
+    // (the envelope never is; see below). The tree is written flat, as a direct dictionary of
+    // the catalog's direct `/Names`, keeping every entry it held. When the old tree cannot be
+    // read whole, or a name cannot be given, the files are not listed (as earlier engines wrote
+    // them): a rewritten tree must never drop an entry a viewer would show.
+    let mut file_uf: Vec<Option<String>> = vec![None; opts.files.len()];
+    if !opts.file_labels.is_empty() && opts.file_labels.len() != opts.files.len() {
+        return Err(pades("one name per attached file is needed to list them"));
+    }
+    let listing = (!opts.file_labels.is_empty())
+        .then(|| file_listing(&doc, &catalog, &opts.file_labels))
+        .flatten();
+    if let Some((mut names, mut entries, keys)) = listing {
+        for (i, key) in keys.into_iter().enumerate() {
+            entries.push((text_string_bytes(&key), Object::Reference(file_ids[i].1)));
+            file_uf[i] = Some(key);
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut tree = Vec::with_capacity(entries.len() * 2);
+        for (k, v) in entries {
+            tree.push(Object::String(k, StringFormat::Hexadecimal));
+            tree.push(v);
+        }
+        let mut files = Dictionary::new();
+        files.set("Names", Object::Array(tree));
+        names.set("EmbeddedFiles", Object::Dictionary(files));
+        catalog.set("Names", Object::Dictionary(names));
+        need_catalog_rewrite = true;
+    }
     // (The embedded envelope is written as standalone objects below; it is intentionally
     // not referenced from the catalog /Names or /AF so that re-embedding it in later
     // increments does not alter the catalog of an already-signed revision. The latest
@@ -809,7 +900,9 @@ pub fn pades_sign_increment(
     drop(doc);
 
     // Build the incremental update.
-    let contents_hex_len = if opts.timestamper.is_some() || opts.reserve_timestamp {
+    let contents_hex_len = if let Some(n) = CONTENTS_HEX_LEN.with(|c| c.get()) {
+        n
+    } else if opts.timestamper.is_some() || opts.reserve_timestamp {
         CONTENTS_HEX_LEN_TIMESTAMPED
     } else {
         reserved_contents_hex(build_cms(signer, &cert, &[0; 32])?.len())
@@ -860,8 +953,8 @@ pub fn pades_sign_increment(
     if let (Some(e), Some((ef_id, fs_id))) = (embed, embed_ids) {
         write_embedded_file(&mut out, &mut xref, ef_id, fs_id, e);
     }
-    for (f, (ef_id, fs_id)) in opts.files.iter().zip(file_ids) {
-        write_embedded_file(&mut out, &mut xref, ef_id, fs_id, f);
+    for ((f, (ef_id, fs_id)), uf) in opts.files.iter().zip(file_ids).zip(&file_uf) {
+        write_file_spec(&mut out, &mut xref, ef_id, fs_id, f, uf.as_deref());
     }
 
     if let Some(font_id) = font_id {
@@ -1626,10 +1719,9 @@ fn self_signed_cert(
     common_name: &str,
     organization: &str,
 ) -> Result<Certificate> {
-    let signing: &SigningKey = signer.signing_key();
-    let spki = SubjectPublicKeyInfoOwned::from_key(signing.verifying_key())
+    let spki = SubjectPublicKeyInfoOwned::from_key(&signer.verifying_key())
         .map_err(|e| pades(format!("spki: {e}")))?;
-    let serial = SerialNumber::from(rand_serial());
+    let serial = SerialNumber::from(certificate_serial(signer));
     // From the engine's clock rather than `Validity::from_now`, which reads `SystemTime` (absent
     // on wasm32-unknown-unknown). Whole seconds; the certificate profile picks the encoding when
     // it is written, as it does for `from_now`.
@@ -1652,8 +1744,30 @@ fn self_signed_cert(
     let builder = CertificateBuilder::new(SelfSignedLeaf(subject), serial, validity, spki)
         .map_err(|e| pades(format!("cert builder: {e}")))?;
     builder
-        .build::<_, DerSignature>(signing)
+        .build::<_, DerSignature>(&crate::crypto::BuilderSigner {
+            key: signer,
+            dependent: false,
+        })
         .map_err(|e| pades(format!("cert sign: {e}")))
+}
+
+/// The one-time certificate's serial number: random, except while a signing operation has frozen
+/// the clock ([`crate::util::frozen`], envelope schema 14), where it is derived from the key and
+/// that time so the same inputs give the same certificate.
+fn certificate_serial(signer: &KeyPair) -> u64 {
+    match crate::util::frozen_now() {
+        Some(t) => {
+            let mut h = Sha256::new();
+            h.update(b"signpdf-certificate-serial-v1");
+            h.update(signer.public_sec1());
+            h.update(t.to_be_bytes());
+            let d = h.finalize();
+            let mut bytes = [0u8; 8];
+            bytes.copy_from_slice(&d[..8]);
+            (u64::from_le_bytes(bytes) >> 1) | 1
+        }
+        None => rand_serial(),
+    }
 }
 
 /// Certificate profile for a self-signed end-entity certificate: issuer = subject, and the
@@ -1737,7 +1851,10 @@ pub(crate) fn signing_certificate_v2(cert: &Certificate) -> Result<x509_cert::at
 }
 
 fn build_cms(signer: &KeyPair, cert: &Certificate, digest: &[u8]) -> Result<Vec<u8>> {
-    let signing: &SigningKey = signer.signing_key();
+    let signing = crate::crypto::BuilderSigner {
+        key: signer,
+        dependent: true,
+    };
     let sha256_alg = AlgorithmIdentifierOwned {
         oid: const_oid::db::rfc5912::ID_SHA_256,
         parameters: None,
@@ -1760,7 +1877,7 @@ fn build_cms(signer: &KeyPair, cert: &Certificate, digest: &[u8]) -> Result<Vec<
         .map_err(|e| pades(format!("digest alg: {e}")))?
         .add_certificate(CertificateChoices::Certificate(cert.clone()))
         .map_err(|e| pades(format!("add cert: {e}")))?
-        .add_signer_info::<SigningKey, DerSignature>(signer_info, signing)
+        .add_signer_info::<crate::crypto::BuilderSigner<'_>, DerSignature>(signer_info, &signing)
         .map_err(|e| pades(format!("add signer: {e}")))?
         .build()
         .map_err(|e| pades(format!("build signed data: {e}")))?;
@@ -3029,13 +3146,37 @@ pub struct IncrementAudit {
     /// from envelope schema version 13, and each version keeps its own rules
     /// (docs/SECURITY_MODEL.md §8).
     pub file_violations: Vec<String>,
+    /// The entries the update added to the catalog's attachment tree (`/Names /EmbeddedFiles`),
+    /// each naming one of `added_files`: a signer lists their files there so that viewers show
+    /// them. The tree may change in no other way (a change elsewhere in it, or an entry that is
+    /// not a file specification this update added, is in `violations`); which files may be
+    /// listed, and under which names, is the workflow's to judge.
+    pub listed_files: Vec<ListedFile>,
+    /// When `listed_files` is not empty: the names a viewer may show for the files the tree held
+    /// before the update (keys, and their file specifications' `/UF` and `/F`), decoded. A new
+    /// file takes the first of its names that none of them, nor the other new files, holds.
+    pub listed_before: Vec<String>,
+}
+
+/// An entry an incremental update added to the catalog's attachment tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedFile {
+    /// The name it is listed under (the tree's key), decoded.
+    pub key: String,
+    /// The file specification it names: one of [`IncrementAudit::added_files`] (by its `id`).
+    pub file: ObjectId,
 }
 
 /// A file specification an incremental update added, and the embedded file it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddedFile {
+    /// The file specification's object.
+    pub id: ObjectId,
     /// The file specification's `/F`.
     pub name: String,
+    /// Its `/UF`, decoded; `None` when it has none. SignPDF writes the `/F` there, or, for a
+    /// signer's file it lists in the catalog, the name it lists it under.
+    pub uf: Option<String>,
     /// The embedded-file stream's `/Subtype`: the file's media type.
     pub media_type: String,
     /// The SHA-256 (lower-case hex) of the file's bytes, as read back (inflated); `None` when
@@ -3045,10 +3186,14 @@ pub struct AddedFile {
     pub size: u64,
     /// Ways in which the file specification or its stream is built differently from what
     /// SignPDF writes for a signer's attachment ([`write_embedded_file`]): another entry, a
-    /// `/UF` other than `/F`, a `/Params /Size` other than the length, bytes that do not read.
+    /// `/Params /Size` other than the length, bytes that do not read (its `/UF` is judged by the
+    /// workflow, with [`IncrementAudit::listed_files`]).
     /// The envelope's own embedding has varied between builds, so only attachments are held to
     /// it.
     pub shape_problems: Vec<String>,
+    /// The file's bytes as read back (inflated); empty when they cannot be read. The signer
+    /// revision check of version 14 rebuilds the revision from them.
+    pub bytes: Vec<u8>,
 }
 
 /// The files a revision added: every new file specification, with the embedded file it holds,
@@ -3079,9 +3224,12 @@ fn added_files(old: &Document, new: &Document) -> (Vec<AddedFile>, Vec<String>) 
     for (id, spec) in specs {
         let mut shape = Vec::new();
         let name = text(spec.get(b"F").ok()).unwrap_or_default();
-        if text(spec.get(b"UF").ok()).as_deref() != Some(name.as_str()) {
-            shape.push("its /UF is not its /F".to_string());
-        }
+        // Whether `/UF` may differ from `/F` depends on whether the revision lists the file in
+        // the catalog: the workflow judges it ([`IncrementAudit::listed_files`]).
+        let uf = match spec.get(b"UF") {
+            Ok(Object::String(s, _)) => Some(decode_text_string(s)),
+            _ => None,
+        };
         for (k, _) in spec.iter() {
             if !matches!(
                 k.as_slice(),
@@ -3112,11 +3260,14 @@ fn added_files(old: &Document, new: &Document) -> (Vec<AddedFile>, Vec<String>) 
             }
         };
         let mut file = AddedFile {
+            id,
             name,
+            uf,
             media_type: String::new(),
             sha256: None,
             size: 0,
             shape_problems: shape,
+            bytes: Vec::new(),
         };
         if let Some(stream) = stream {
             file.media_type = match stream.dict.get(b"Subtype") {
@@ -3150,6 +3301,7 @@ fn added_files(old: &Document, new: &Document) -> (Vec<AddedFile>, Vec<String>) 
                     }
                     file.sha256 = Some(crate::crypto::sha256_hex(&bytes));
                     file.size = size;
+                    file.bytes = bytes.to_vec();
                 }
                 Err(e) => file
                     .shape_problems
@@ -3340,10 +3492,15 @@ pub fn audit_revisions(
                 }
                 _ => true,
             };
-            if !af_ok || dict_without(od, &[b"AcroForm"]) != dict_without(nd, &[b"AcroForm"]) {
-                audit
-                    .violations
-                    .push("the document catalog was modified beyond adding an AcroForm".into());
+            // `/Names` may change only by listing new attachments ([`listed_files`]).
+            if !af_ok
+                || dict_without(od, &[b"AcroForm", b"Names"])
+                    != dict_without(nd, &[b"AcroForm", b"Names"])
+            {
+                audit.violations.push(
+                    "the document catalog was modified beyond adding an AcroForm and listing attachments"
+                        .into(),
+                );
             }
         } else if Some(*id) == new_acroform_id {
             let of = resolved_vec(old, od.get(b"Fields").ok());
@@ -3447,9 +3604,140 @@ pub fn audit_revisions(
             .push("the form's settings were changed".into());
     }
     let (files, violations) = added_files(old, new);
+    let old_catalog = old_root
+        .and_then(|r| old.get_object(r).ok())
+        .and_then(|o| o.as_dict().ok());
+    let new_catalog = old_root
+        .and_then(|r| new.get_object(r).ok())
+        .and_then(|o| o.as_dict().ok());
+    if let (Some(oc), Some(nc)) = (old_catalog, new_catalog) {
+        match listed_files(old, oc, nc, &files) {
+            Ok((listed, before)) => {
+                audit.listed_files = listed;
+                audit.listed_before = before;
+            }
+            Err(why) => audit.violations.push(why),
+        }
+    }
     audit.added_files = files;
     audit.file_violations = violations;
     Ok(audit)
+}
+
+/// The entries a signing increment added to the catalog's attachment tree, when it changed the
+/// catalog's `/Names` in the one way the engine does: `/Names` is now a direct dictionary that
+/// differs from the old one (read through a reference) only in `/EmbeddedFiles`, which is a
+/// direct dictionary holding only a direct, flat `/Names` array of (string, reference) pairs,
+/// with keys sorted and distinct, that keeps every entry the old tree held and adds at least one,
+/// each naming a file specification the increment added. Anything else is refused.
+fn listed_files(
+    old: &Document,
+    old_catalog: &Dictionary,
+    new_catalog: &Dictionary,
+    added: &[AddedFile],
+) -> std::result::Result<(Vec<ListedFile>, Vec<String>), String> {
+    let (old_names, new_names) = (
+        old_catalog.get(b"Names").ok(),
+        new_catalog.get(b"Names").ok(),
+    );
+    if old_names == new_names {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let refused = |why: &str| format!("the document catalog's /Names was changed: {why}");
+    let Some(Object::Dictionary(nn)) = new_names else {
+        return Err(refused("it is not a dictionary of the catalog"));
+    };
+    let on = match old_names {
+        None => Dictionary::new(),
+        Some(o) => resolve(old, o)
+            .and_then(|o| o.as_dict().ok())
+            .cloned()
+            .ok_or_else(|| refused("the previous revision's /Names could not be read"))?,
+    };
+    if dict_without(&on, &[b"EmbeddedFiles"]) != dict_without(nn, &[b"EmbeddedFiles"]) {
+        return Err(refused(
+            "more than its attachments (/EmbeddedFiles) changed",
+        ));
+    }
+    let Ok(Object::Dictionary(tree)) = nn.get(b"EmbeddedFiles") else {
+        return Err(refused("/EmbeddedFiles is not a dictionary of /Names"));
+    };
+    let Ok(Object::Array(pairs)) = tree.get(b"Names") else {
+        return Err(refused("/EmbeddedFiles holds no direct /Names array"));
+    };
+    if tree.len() != 1 || pairs.len() % 2 != 0 {
+        return Err(refused(
+            "/EmbeddedFiles is not a flat list of names and files",
+        ));
+    }
+    let mut entries: Vec<(&Vec<u8>, &Object)> = Vec::new();
+    for pair in pairs.chunks(2) {
+        let (Object::String(k, _), v @ Object::Reference(_)) = (&pair[0], &pair[1]) else {
+            return Err(refused("an attachment entry is not a name and a reference"));
+        };
+        entries.push((k, v));
+    }
+    if entries.windows(2).any(|w| w[0].0 >= w[1].0) {
+        return Err(refused("the attachment names are not sorted and distinct"));
+    }
+    let old_entries = match on.get(b"EmbeddedFiles") {
+        Err(_) => Vec::new(),
+        Ok(t) => crate::documents::name_tree_strict(old, t).map_err(|why| {
+            refused(&format!(
+                "the previous revision's attachment list could not be read whole ({why})"
+            ))
+        })?,
+    };
+    let added_ids: std::collections::HashSet<ObjectId> = added.iter().map(|a| a.id).collect();
+    // Keyed by the raw key, which the sort above made distinct.
+    let new_by_key: std::collections::HashMap<&[u8], &Object> =
+        entries.iter().map(|(k, v)| (k.as_slice(), *v)).collect();
+    let mut old_by_key: std::collections::HashMap<&[u8], &Object> =
+        std::collections::HashMap::with_capacity(old_entries.len());
+    for (k, v) in &old_entries {
+        if new_by_key.get(k.as_slice()) != Some(&v) {
+            return Err(refused(
+                "an attachment it listed is gone or names another file",
+            ));
+        }
+        old_by_key.insert(k.as_slice(), v);
+    }
+    // A new name must read differently from every other one (two keys can spell one name in
+    // two encodings), and be written as the engine writes it.
+    let mut shown: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (k, _) in &entries {
+        *shown.entry(decode_text_string(k)).or_default() += 1;
+    }
+    let mut listed = Vec::new();
+    for (k, v) in entries {
+        if old_by_key.get(k.as_slice()) == Some(&v) {
+            continue;
+        }
+        let key = decode_text_string(k);
+        if text_string_bytes(&key) != *k {
+            return Err(refused(
+                "an attachment name is not written as a Unicode text string",
+            ));
+        }
+        if shown.get(&key) != Some(&1) {
+            return Err(refused(
+                "an attachment name reads the same as another one in the list",
+            ));
+        }
+        let Object::Reference(id) = v else {
+            return Err(refused("an attachment entry is not a reference"));
+        };
+        if !added_ids.contains(id) {
+            return Err(refused(
+                "a listed attachment is not a file specification this revision added",
+            ));
+        }
+        listed.push(ListedFile { key, file: *id });
+    }
+    if listed.is_empty() {
+        return Err(refused("no attachment was added to it"));
+    }
+    Ok((listed, shown_names(old, &old_entries)))
 }
 
 /// The cross-reference of every increment between `before` and `after`, read from the bytes
@@ -4288,6 +4576,19 @@ fn write_embedded_file(
     fs_id: ObjectId,
     embed: &EmbeddedFile,
 ) {
+    write_file_spec(out, xref, ef_id, fs_id, embed, None);
+}
+
+/// [`write_embedded_file`] with the file specification's `/UF`: `uf` (the name a viewer shows,
+/// as a text string), else the `/F`.
+fn write_file_spec(
+    out: &mut Increment,
+    xref: &mut Vec<(ObjectId, usize)>,
+    ef_id: ObjectId,
+    fs_id: ObjectId,
+    embed: &EmbeddedFile,
+    uf: Option<&str>,
+) {
     let compressed = compressed_attachment(&embed.data);
     let (filter, stored) = match &compressed {
         Some(c) => (" /Filter /FlateDecode", c.as_slice()),
@@ -4308,9 +4609,13 @@ fn write_embedded_file(
     write_indirect(out, xref, ef_id, &ef_body);
 
     let fs_body = format!(
-        "<< /Type /Filespec /F ({name}) /UF ({name}) /EF << /F {ef} 0 R >> \
+        "<< /Type /Filespec /F ({name}) /UF {uf} /EF << /F {ef} 0 R >> \
          /AFRelationship /{rel} /Desc ({desc}) >>",
         name = esc_pdf_str(&embed.name),
+        uf = match uf {
+            Some(uf) => hex_text_string(uf),
+            None => format!("({})", esc_pdf_str(&embed.name)),
+        },
         ef = ef_id.0,
         rel = name_token(&embed.relationship),
         desc = esc_pdf_str(&embed.description),
@@ -5219,6 +5524,101 @@ fn pdf_text_string(s: &str) -> String {
     }
     out.push('>');
     out
+}
+
+/// What listing a signer's files needs ([`pades_sign_increment`]): the catalog's `/Names`
+/// dictionary, every entry of its attachment tree, and the name each file is listed under. `None`
+/// when the files cannot be listed safely: a `/Names` that is not a dictionary, a tree that
+/// cannot be read whole ([`crate::documents::name_tree_strict`]), or no free name for a file.
+type FileListing = (Dictionary, Vec<(Vec<u8>, Object)>, Vec<String>);
+fn file_listing(doc: &Document, catalog: &Dictionary, labels: &[String]) -> Option<FileListing> {
+    let names = match catalog.get(b"Names") {
+        Err(_) => Dictionary::new(),
+        Ok(o) => resolve(doc, o)?.as_dict().ok()?.clone(),
+    };
+    let entries = match names.get(b"EmbeddedFiles") {
+        Err(_) => Vec::new(),
+        Ok(t) => crate::documents::name_tree_strict(doc, t).ok()?,
+    };
+    // The verifier keeps every old entry as a reference ([`listed_files`]).
+    if entries
+        .iter()
+        .any(|(_, v)| !matches!(v, Object::Reference(_)))
+    {
+        return None;
+    }
+    let mut taken: std::collections::HashSet<String> =
+        shown_names(doc, &entries).into_iter().collect();
+    let mut keys = Vec::with_capacity(labels.len());
+    for label in labels {
+        let key = crate::attachments::listed_name(label, &|n| taken.contains(n))?;
+        taken.insert(key.clone());
+        keys.push(key);
+    }
+    Some((names, entries, keys))
+}
+
+/// Every name a viewer may show for the attachment tree's `entries`: each key, and the `/UF`
+/// and `/F` of the file specification it names, decoded. A new file is listed under none of them.
+fn shown_names(doc: &Document, entries: &[(Vec<u8>, Object)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (k, v) in entries {
+        out.push(decode_text_string(k));
+        let spec = resolve(doc, v).and_then(|o| o.as_dict().ok());
+        for key in [b"UF".as_slice(), b"F".as_slice()] {
+            if let Some(Object::String(s, _)) = spec.and_then(|d| d.get(key).ok()) {
+                out.push(decode_text_string(s));
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// `s` as a PDF text string's bytes: UTF-16BE behind its byte order mark, which every reader
+/// decodes whatever the characters ([`decode_text_string`] reads it back).
+fn text_string_bytes(s: &str) -> Vec<u8> {
+    let mut out = vec![0xFE, 0xFF];
+    for unit in s.encode_utf16() {
+        out.extend_from_slice(&unit.to_be_bytes());
+    }
+    out
+}
+
+/// [`text_string_bytes`] written as a hexadecimal string.
+fn hex_text_string(s: &str) -> String {
+    let mut out = String::from("<");
+    for b in text_string_bytes(s) {
+        out.push_str(&format!("{b:02X}"));
+    }
+    out.push('>');
+    out
+}
+
+/// The `/Reason` of the signature dictionary whose `/ByteRange` is `byte_range` in `pdf`, decoded
+/// ([`decode_text_string`]); `None` when it has none. Parsed without the bytes of large images,
+/// like every other parse in a verification, so a large document is not held twice.
+pub(crate) fn signature_reason(pdf: &[u8], byte_range: [i64; 4]) -> Result<Option<String>> {
+    let doc = load_for_inspection(pdf, ImageBytes::Drop)
+        .map_err(|e| SignPdfError::Pades(e.to_string()))?;
+    for obj in doc.objects.values() {
+        let Object::Dictionary(d) = obj else { continue };
+        let Ok(Object::Array(range)) = d.get(b"ByteRange") else {
+            continue;
+        };
+        let range: Vec<i64> = range.iter().filter_map(|o| o.as_i64().ok()).collect();
+        if range.as_slice() != byte_range {
+            continue;
+        }
+        return Ok(match d.get(b"Reason") {
+            Ok(Object::String(s, _)) => Some(decode_text_string(s)),
+            _ => None,
+        });
+    }
+    Err(SignPdfError::Pades(
+        "no signature dictionary has this /ByteRange".into(),
+    ))
 }
 
 /// The text of a PDF string object: UTF-16BE when it starts with that byte-order mark (see
@@ -6320,6 +6720,293 @@ mod large_image_tests {
         let prev = find_last_startxref(before).expect("startxref");
         finish_increment(&mut out, &mut xref, size, root_id, prev, &Dictionary::new());
         out.appended_to(before)
+    }
+
+    // ---- signer files listed in the catalog's attachment tree ---------------------------------
+
+    /// A sample PDF, its catalog's id and body, and its next free object number.
+    fn listing_base() -> (Vec<u8>, ObjectId, String, u32) {
+        let pdf = crate::container::make_sample_pdf("listing");
+        let doc = Document::load_mem(&pdf).unwrap();
+        let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+        let mut body = Vec::new();
+        write_object(&mut body, doc.get_object(root).unwrap());
+        (pdf, root, String::from_utf8(body).unwrap(), doc.max_id + 1)
+    }
+
+    /// A new embedded file (`n`) and its file specification (`n + 1`).
+    fn new_file(n: u32, name: &str) -> Vec<(u32, Vec<u8>)> {
+        vec![
+            (
+                n,
+                stream_body("/Type /EmbeddedFile /Subtype /application#2Fpdf", b"%PDF x"),
+            ),
+            (
+                n + 1,
+                format!(
+                    "<< /Type /Filespec /F (signpdf-attachment-f-1) /UF ({name}) \
+                     /EF << /F {n} 0 R >> >>"
+                )
+                .into_bytes(),
+            ),
+        ]
+    }
+
+    /// `pdf` plus an increment adding `objects` and rewriting its catalog with `extra` entries.
+    fn with_catalog(
+        pdf: &[u8],
+        root: ObjectId,
+        catalog: &str,
+        extra: &str,
+        objects: Vec<(u32, Vec<u8>)>,
+    ) -> Vec<u8> {
+        let cut = catalog.rfind(">>").unwrap();
+        let mut objects = objects;
+        objects.push((
+            root.0,
+            format!("{} {extra} >>", &catalog[..cut]).into_bytes(),
+        ));
+        let size = objects.iter().map(|o| o.0).max().unwrap() + 1;
+        append_increment(pdf, root, size, &objects)
+    }
+
+    #[test]
+    fn a_signing_increment_may_list_the_files_it_adds() {
+        let (a, b) = (hex_text_string("a.pdf"), hex_text_string("b.pdf"));
+        let (pdf, root, cat, n) = listing_base();
+        let fs = n + 1;
+        let audit_of = |extra: &str| {
+            let after = with_catalog(&pdf, root, &cat, extra, new_file(n, "a.pdf"));
+            audit_increment(&pdf, &after).unwrap()
+        };
+        let ok = audit_of(&format!(
+            "/Names << /EmbeddedFiles << /Names [{a} {fs} 0 R] >> >>"
+        ));
+        assert!(
+            !ok.violations.iter().any(|v| v.contains("catalog")),
+            "{:?}",
+            ok.violations
+        );
+        assert_eq!(
+            ok.listed_files,
+            vec![ListedFile {
+                key: "a.pdf".into(),
+                file: (fs, 0)
+            }]
+        );
+        assert_eq!(ok.added_files[0].uf.as_deref(), Some("a.pdf"));
+
+        // Anything else in the catalog, or in its /Names, or another shape of tree: refused.
+        for extra in [
+            format!("/Names << /EmbeddedFiles << /Names [{a} {fs} 0 R] >> >> /OpenAction {fs} 0 R"),
+            format!(
+                "/Names << /EmbeddedFiles << /Names [{a} {fs} 0 R] >> \
+                 /JavaScript << /Names [] >> >>"
+            ),
+            format!("/Names << /EmbeddedFiles << /Kids [<< /Names [{a} {fs} 0 R] >>] >> >>"),
+            format!("/Names << /EmbeddedFiles << /Names [{a} {fs} 0 R] /Limits [(a) (b)] >> >>"),
+            format!("/Names << /EmbeddedFiles << /Names [{b} {fs} 0 R {a} {fs} 0 R] >> >>"),
+            format!("/Names << /EmbeddedFiles << /Names [{a} {fs} 0 R {a} {fs} 0 R] >> >>"),
+            format!("/Names << /EmbeddedFiles << /Names [{a} << /Type /Filespec >>] >> >>"),
+            // An object of the previous revision (the page tree), or a new one that is not a file
+            // specification (the embedded stream itself).
+            format!("/Names << /EmbeddedFiles << /Names [{a} 2 0 R] >> >>"),
+            format!("/Names << /EmbeddedFiles << /Names [{a} {n} 0 R] >> >>"),
+            "/Names << /EmbeddedFiles << /Names [] >> >>".to_string(),
+            format!("/Names {fs} 0 R"),
+        ] {
+            let audit = audit_of(&extra);
+            assert!(
+                audit.violations.iter().any(|v| v.contains("catalog")),
+                "{extra}: {:?}",
+                audit.violations
+            );
+        }
+    }
+
+    #[test]
+    fn a_later_increment_keeps_the_files_listed_before() {
+        let (a, b) = (hex_text_string("a.pdf"), hex_text_string("b.pdf"));
+        let (pdf, root, cat, n) = listing_base();
+        let first = with_catalog(
+            &pdf,
+            root,
+            &cat,
+            &format!(
+                "/Names << /EmbeddedFiles << /Names [{a} {} 0 R] >> >>",
+                n + 1
+            ),
+            new_file(n, "a.pdf"),
+        );
+        let doc = Document::load_mem(&first).unwrap();
+        let mut cat2 = Vec::new();
+        write_object(&mut cat2, doc.get_object(root).unwrap());
+        let cat2 = String::from_utf8(cat2).unwrap();
+        // The catalog body without its /Names: the next increment writes its own.
+        let cut = cat2.find("/Names").unwrap();
+        let bare = format!("{}>>", &cat2[..cut]);
+        let m = n + 2;
+        let second = |tree: &str| {
+            let after = with_catalog(
+                &first,
+                root,
+                &bare,
+                &format!("/Names << /EmbeddedFiles << /Names [{tree}] >> >>"),
+                new_file(m, "b.pdf"),
+            );
+            audit_increment(&first, &after).unwrap()
+        };
+        let kept = second(&format!("{a} {} 0 R {b} {} 0 R", n + 1, m + 1));
+        assert!(
+            !kept.violations.iter().any(|v| v.contains("catalog")),
+            "{:?}",
+            kept.violations
+        );
+        assert_eq!(kept.listed_files.len(), 1);
+        assert_eq!(kept.listed_files[0].key, "b.pdf");
+        // Dropping the first signer's file, or pointing its name at the new file: refused.
+        for tree in [
+            format!("{b} {} 0 R", m + 1),
+            format!("{a} {} 0 R {b} {} 0 R", m + 1, m + 1),
+        ] {
+            let audit = second(&tree);
+            assert!(
+                audit.violations.iter().any(|v| v.contains("catalog")),
+                "{tree}: {:?}",
+                audit.violations
+            );
+        }
+    }
+
+    #[test]
+    fn a_listing_must_keep_names_apart_and_read_the_old_list_whole() {
+        let (a, b) = (hex_text_string("a.pdf"), hex_text_string("b.pdf"));
+        let (pdf, root, cat, n) = listing_base();
+        let fs = n + 1;
+        // A new name not written as the engine writes it (a byte string, not UTF-16): refused.
+        let after = with_catalog(
+            &pdf,
+            root,
+            &cat,
+            &format!("/Names << /EmbeddedFiles << /Names [(a.pdf) {fs} 0 R] >> >>"),
+            new_file(n, "a.pdf"),
+        );
+        let audit = audit_increment(&pdf, &after).unwrap();
+        assert!(
+            audit.violations.iter().any(|v| v.contains("Unicode text")),
+            "{:?}",
+            audit.violations
+        );
+
+        // A first revision listing a file (`old`), then a second listing a new one (`new`).
+        let second = |old: &str, new: &str| {
+            let first = with_catalog(
+                &pdf,
+                root,
+                &cat,
+                &format!("/Names << /EmbeddedFiles << /Names [{old}] >> >>"),
+                new_file(n, "a.pdf"),
+            );
+            let m = n + 2;
+            let after = with_catalog(
+                &first,
+                root,
+                &cat,
+                &format!(
+                    "/Names << /EmbeddedFiles << /Names [{}] >> >>",
+                    new.replace("NEW", &format!("{} 0 R", m + 1))
+                ),
+                new_file(m, "a.pdf"),
+            );
+            audit_increment(&first, &after).unwrap()
+        };
+        let old = format!("(a.pdf) {fs} 0 R");
+        // The same name in another encoding: refused.
+        let audit = second(&old, &format!("{old} {a} NEW"));
+        assert!(
+            audit
+                .violations
+                .iter()
+                .any(|v| v.contains("reads the same")),
+            "{:?}",
+            audit.violations
+        );
+        // Another name: kept.
+        let audit = second(&old, &format!("{old} {b} NEW"));
+        assert!(
+            !audit.violations.iter().any(|v| v.contains("catalog")),
+            "{:?}",
+            audit.violations
+        );
+        // The old file's key, /UF and /F are all names the new one may not take.
+        assert_eq!(
+            audit.listed_before,
+            vec!["a.pdf".to_string(), "signpdf-attachment-f-1".to_string()]
+        );
+        // An old list that cannot be read whole, or one way only, is never rewritten: an odd
+        // list, or keys out of order (a viewer's search would miss some).
+        for old in [
+            format!("(a.pdf) {fs} 0 R (z.pdf)"),
+            format!("(z.pdf) {fs} 0 R (a.pdf) {fs} 0 R"),
+        ] {
+            let audit = second(&old, &format!("(a.pdf) {fs} 0 R {b} NEW"));
+            assert!(
+                audit.violations.iter().any(|v| v.contains("read whole")),
+                "{old}: {:?}",
+                audit.violations
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_tree_is_read_strictly_or_not_at_all() {
+        let (pdf, root, cat, _) = listing_base();
+        let tree = |src: &str| {
+            let pdf = with_catalog(
+                &pdf,
+                root,
+                &cat,
+                &format!("/Names << /EmbeddedFiles {src} >>"),
+                Vec::new(),
+            );
+            let doc = Document::load_mem(&pdf).unwrap();
+            let names = doc
+                .catalog()
+                .unwrap()
+                .get(b"Names")
+                .unwrap()
+                .as_dict()
+                .unwrap();
+            let t = names.get(b"EmbeddedFiles").unwrap();
+            crate::documents::name_tree_strict(&doc, t).map(|e| e.len())
+        };
+        assert_eq!(tree("<< /Names [(a) 1 0 R (b) 2 0 R] >>"), Ok(2));
+        assert_eq!(
+            tree("<< /Kids [<< /Limits [(a) (b)] /Names [(a) 1 0 R (b) 2 0 R] >>] >>"),
+            Ok(2)
+        );
+        for bad in [
+            // Limits that would hide (b) from a viewer's search.
+            "<< /Kids [<< /Limits [(a) (a)] /Names [(a) 1 0 R (b) 2 0 R] >>] >>",
+            "<< /Names [(a) 1 0 R] /Kids [<< /Names [(b) 2 0 R] >>] >>",
+            "<< >>",
+            "<< /Names [(b) 1 0 R (a) 2 0 R] >>",
+            "<< /Names [(a) 1 0 R (a) 2 0 R] >>",
+            "<< /Kids [<< /Names [(b) 1 0 R] >> << /Names [(a) 2 0 R] >>] >>",
+            "<< /Names [/a 1 0 R] >>",
+            "<< /Kids [5] >>",
+        ] {
+            assert!(tree(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn listed_names_are_written_as_unicode_text() {
+        let s = "Relevé ü.pdf";
+        let bytes = text_string_bytes(s);
+        assert_eq!(&bytes[..2], &[0xFE, 0xFF]);
+        assert_eq!(decode_text_string(&bytes), s);
+        assert!(hex_text_string("a").starts_with("<FEFF0061"));
     }
 
     /// A stream object body: `dict` (without `/Length`) and `content`.

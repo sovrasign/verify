@@ -53,6 +53,7 @@ fuzz_target!(|data: &[u8]| {
         documents: vec![],
         verify_at: None,
         stamp: None,
+        opening: None,
     };
     let _ = prepare(data, &req, &key);
 });

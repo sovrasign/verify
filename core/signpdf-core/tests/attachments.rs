@@ -62,10 +62,11 @@ fn has_code(report: &VerificationReport, code: &str) -> bool {
 }
 
 #[test]
-fn a_prepared_envelope_is_of_version_13() {
+fn a_prepared_envelope_is_of_the_current_version() {
+    // Attachment fields came with version 13; this build prepares version 14.
     let env = read_envelope(&prepared()).unwrap();
-    assert_eq!(env.schema_version, 13);
-    assert_eq!(signpdf_core::SCHEMA_VERSION, 13);
+    assert_eq!(env.schema_version, signpdf_core::SCHEMA_VERSION);
+    const { assert!(signpdf_core::SCHEMA_VERSION >= 13) };
 }
 
 #[test]
@@ -164,7 +165,10 @@ fn a_file_named_like_the_envelope_is_only_a_file() {
         b"{\"schema_version\": 99}",
     )];
     let signed = sign(&prepared, &k, &r).unwrap();
-    assert_eq!(read_envelope(&signed).unwrap().schema_version, 13);
+    assert_eq!(
+        read_envelope(&signed).unwrap().schema_version,
+        signpdf_core::SCHEMA_VERSION
+    );
     let report = verify(&signed, &trust()).unwrap();
     assert!(report.valid, "{:?}", report.messages);
 }
@@ -214,6 +218,7 @@ fn a_changed_type_is_found() {
 fn a_missing_file_is_found() {
     let report = signed_redrawn(&|o| {
         o.files.pop();
+        o.file_labels.pop();
     });
     assert!(!report.valid);
     assert!(
@@ -232,7 +237,10 @@ fn an_extra_file_is_found() {
         relationship: "Supplement".into(),
         description: "".into(),
     };
-    let report = signed_redrawn(&|o| o.files.push(extra.clone()));
+    let report = signed_redrawn(&|o| {
+        o.files.push(extra.clone());
+        o.file_labels.push("invoice.pdf".into());
+    });
     assert!(!report.valid);
     assert!(
         has_code(&report, "unexpected_attachment"),
@@ -244,7 +252,157 @@ fn an_extra_file_is_found() {
         // The same envelope again, so that it still reads: only the copy is in question.
         let second = o.embed.clone().unwrap();
         o.files.push(second);
+        o.file_labels.push("signpdf-envelope.json".into());
     });
+    assert!(!report.valid);
+    assert!(
+        has_code(&report, "unexpected_attachment"),
+        "{:?}",
+        report.findings
+    );
+}
+
+/// The catalog's attachment tree of `pdf`: (key, the `/F` and `/UF` of the file specification
+/// it names), decoded.
+fn listed(pdf: &[u8]) -> Vec<(String, String, String)> {
+    use lopdf::{decode_text_string, Document, Object};
+    let doc = Document::load_mem(pdf).unwrap();
+    let text = |o: &Object| decode_text_string(o).unwrap();
+    let Ok(names) = doc.catalog().unwrap().get(b"Names") else {
+        return Vec::new();
+    };
+    let tree = names.as_dict().unwrap().get(b"EmbeddedFiles").unwrap();
+    let pairs = tree
+        .as_dict()
+        .unwrap()
+        .get(b"Names")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    pairs
+        .chunks(2)
+        .map(|p| {
+            let spec = doc.get_dictionary(p[1].as_reference().unwrap()).unwrap();
+            (
+                text(&p[0]),
+                text(spec.get(b"F").unwrap()),
+                text(spec.get(b"UF").unwrap()),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn viewers_list_the_files_under_their_own_names() {
+    let prepared = prepared();
+    let (k, mut r) = signer_request("ada@example.com", &prepared, "");
+    r.attachments = two_files();
+    // Two files of one name: the second is numbered before its extension.
+    r.attachments.push(upload(
+        "extra",
+        "passport.pdf",
+        "application/pdf",
+        b"%PDF-1.7 another passport",
+    ));
+    let signed = sign(&prepared, &k, &r).unwrap();
+    // Set SIGNPDF_DUMP_LISTED to a path to open the result in a viewer.
+    if let Ok(path) = std::env::var("SIGNPDF_DUMP_LISTED") {
+        std::fs::write(path, &signed).unwrap();
+    }
+    let mut tree = listed(&signed);
+    tree.sort();
+    assert_eq!(
+        tree,
+        vec![
+            (
+                "Relevé de compte.png".to_string(),
+                "signpdf-attachment-docs-2".to_string(),
+                "Relevé de compte.png".to_string()
+            ),
+            (
+                "passport (2).pdf".to_string(),
+                "signpdf-attachment-extra-1".to_string(),
+                "passport (2).pdf".to_string()
+            ),
+            (
+                "passport.pdf".to_string(),
+                "signpdf-attachment-docs-1".to_string(),
+                "passport.pdf".to_string()
+            ),
+        ]
+    );
+    // The envelope is never listed, and the verifier finds the engine's own names.
+    assert!(tree.iter().all(|(_, f, _)| f != "signpdf-envelope.json"));
+    let report = verify(&signed, &trust()).unwrap();
+    assert!(report.valid, "{:?}", report.findings);
+    let files = &report
+        .signatures
+        .iter()
+        .find(|s| s.signer_id == "s1")
+        .unwrap()
+        .attachments;
+    assert_eq!(files.len(), 3);
+    assert!(files.iter().all(|f| f.embedded));
+}
+
+#[test]
+fn a_revision_that_does_not_list_its_files_still_verifies() {
+    // As the engine wrote them before December 2026: the catalog untouched, /UF equal to /F.
+    let prepared = prepared();
+    let (k, mut r) = signer_request("ada@example.com", &prepared, "");
+    r.attachments = two_files();
+    let signed = sign_redrawn(&prepared, &k, &r, &|o| o.file_labels.clear()).unwrap();
+    assert!(listed(&signed).is_empty());
+    let report = verify(&signed, &trust()).unwrap();
+    assert!(report.valid, "{:?}", report.findings);
+}
+
+#[test]
+fn a_file_listed_under_another_name_is_found() {
+    let report = signed_redrawn(&|o| o.file_labels[0] = "invoice.pdf".into());
+    assert!(!report.valid);
+    assert!(
+        has_code(&report, "attachment_mismatch"),
+        "{:?}",
+        report.findings
+    );
+    let files = &report
+        .signatures
+        .iter()
+        .find(|s| s.signer_id == "s1")
+        .unwrap()
+        .attachments;
+    assert!(!files[0].embedded && files[1].embedded);
+}
+
+#[test]
+fn a_file_listed_under_a_later_number_is_found() {
+    // "passport (7).pdf" has the form of a numbered name, but "passport.pdf" was free.
+    let report = signed_redrawn(&|o| o.file_labels[0] = "passport (7).pdf".into());
+    assert!(!report.valid);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.text.contains("first free names")),
+        "{:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn listing_the_envelope_is_found() {
+    // The signer's files listed, and the envelope's file specification beside them.
+    let prepared = prepared();
+    let (k, mut r) = signer_request("ada@example.com", &prepared, "");
+    r.attachments = two_files();
+    let signed = sign_redrawn(&prepared, &k, &r, &|o| {
+        let envelope = o.embed.take().unwrap();
+        o.files.insert(0, envelope);
+        o.file_labels.insert(0, "terms.json".into());
+    })
+    .unwrap();
+    let report = verify(&signed, &trust()).unwrap();
     assert!(!report.valid);
     assert!(
         has_code(&report, "unexpected_attachment"),
@@ -272,6 +430,20 @@ fn a_signer_without_attachment_fields_embeds_nothing_else() {
         description: "".into(),
     };
     let signed = sign_redrawn(&prepared, &k, &r, &|o| o.files.push(extra.clone())).unwrap();
+    let report = verify(&signed, &trust()).unwrap();
+    assert!(!report.valid);
+    assert!(
+        has_code(&report, "unexpected_attachment"),
+        "{:?}",
+        report.findings
+    );
+    // Listed in the catalog too: still refused.
+    let signed = sign_redrawn(&prepared, &k, &r, &|o| {
+        o.files.push(extra.clone());
+        o.file_labels.push("notes.txt".into());
+    })
+    .unwrap();
+    assert_eq!(listed(&signed).len(), 1);
     let report = verify(&signed, &trust()).unwrap();
     assert!(!report.valid);
     assert!(

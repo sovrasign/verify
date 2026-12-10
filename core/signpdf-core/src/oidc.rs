@@ -382,6 +382,29 @@ pub struct IdentityPolicy {
     /// ([`Method::Phone`]) on top of the sign-in. Empty by default.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_methods: Vec<Method>,
+    /// From envelope schema 14: the signer confirms again when signing (today's `document`
+    /// binding) even after confirming at opening; a confirmed-at-opening signature
+    /// ([`crate::opening`]) is refused for the slot. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm_at_signing: bool,
+    /// From envelope schema 14: the one provider account (`iss` + `sub`) that may fill the slot,
+    /// when the sender's contact record names one. It replaces the email match in **both**
+    /// binding modes: a verified email never overrides it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<SubjectPin>,
+}
+
+/// Why a token does not fill a pinned slot ([`VerifiedIdentity::satisfies`]); verifiers report it
+/// as `recipient_pin_mismatch`.
+pub const PIN_MISMATCH: &str =
+    "the token's issuer and subject are not the account the slot is pinned to";
+
+/// A slot's pinned provider account (envelope schema 14, [`IdentityPolicy::pin`]).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SubjectPin {
+    pub iss: String,
+    pub sub: String,
 }
 
 impl Default for IdentityPolicy {
@@ -394,6 +417,8 @@ impl Default for IdentityPolicy {
             required_subject: None,
             min_level: Level::L1,
             required_methods: Vec::new(),
+            confirm_at_signing: false,
+            pin: None,
         }
     }
 }
@@ -417,6 +442,10 @@ struct IdentityPolicyJson {
     required_methods: Vec<Method>,
     #[serde(default)]
     min_assurance: Option<String>,
+    #[serde(default)]
+    confirm_at_signing: Option<bool>,
+    #[serde(default)]
+    pin: Option<SubjectPin>,
 }
 
 impl TryFrom<IdentityPolicyJson> for IdentityPolicy {
@@ -443,6 +472,8 @@ impl TryFrom<IdentityPolicyJson> for IdentityPolicy {
             required_subject: j.required_subject,
             min_level,
             required_methods: j.required_methods,
+            confirm_at_signing: j.confirm_at_signing.unwrap_or(false),
+            pin: j.pin,
         })
     }
 }
@@ -580,6 +611,8 @@ struct JwtHeader {
     alg: String,
     #[serde(default)]
     kid: Option<String>,
+    #[serde(default)]
+    typ: Option<String>,
 }
 
 /// `aud` may be a single string or an array of strings.
@@ -808,6 +841,14 @@ impl VerifiedIdentity {
                 ));
             }
         }
+        // Version 14: a pinned slot is the account the pin names, in both binding modes. The pin
+        // decides alone: the account's email (and its domain) may have changed since.
+        if let Some(pin) = &policy.pin {
+            if self.issuer != pin.iss || self.subject != pin.sub {
+                return Err(PIN_MISMATCH.to_string());
+            }
+            return Ok(());
+        }
         if let Some(req) = &policy.required_email {
             if !self.email.eq_ignore_ascii_case(req) {
                 return Err(format!(
@@ -1012,6 +1053,12 @@ pub fn verify_id_token(
 
     let header: JwtHeader = serde_json::from_slice(&b64url(h)?)
         .map_err(|e| oidc_err(format!("invalid JWT header: {e}")))?;
+    // A service's signed grant (`signpdf-opening+jws`) is never an identity token.
+    if header.typ.as_deref() == Some(crate::opening::OPENING_MANIFEST_TYP) {
+        return Err(oidc_err(
+            "a signpdf-opening+jws grant is not an identity token",
+        ));
+    }
 
     let jwk = jwks
         .find(header.kid.as_deref())
@@ -1810,6 +1857,8 @@ mod tests {
             actor: None,
         };
         let policy = IdentityPolicy {
+            confirm_at_signing: false,
+            pin: None,
             allowed_issuers: vec![ISS.into()],
             required_email: Some("bob@contoso.com".into()),
             required_domain: None,
@@ -1824,6 +1873,8 @@ mod tests {
     #[test]
     fn policy_rejects_wrong_email_and_unverified() {
         let policy = IdentityPolicy {
+            confirm_at_signing: false,
+            pin: None,
             allowed_issuers: vec![],
             required_email: Some("bob@contoso.com".into()),
             required_domain: None,
@@ -1856,6 +1907,8 @@ mod tests {
     #[test]
     fn policy_domain_and_assurance() {
         let policy = IdentityPolicy {
+            confirm_at_signing: false,
+            pin: None,
             allowed_issuers: vec![],
             required_email: None,
             required_domain: Some("contoso.com".into()),

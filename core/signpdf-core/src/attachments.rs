@@ -5,12 +5,16 @@
 //! Each file is embedded in the signer's own incremental update, as an `/EmbeddedFile` stream
 //! and a `/Filespec` whose `/F` is [`filespec_name`] (the field id and the file's position), so
 //! the signer's `ByteRange` covers the files with the value that names them. The page shows the
-//! file names in the field.
+//! file names in the field, and the same update lists each file in the catalog's
+//! `/Names /EmbeddedFiles` tree under its [`display_name`] (also its `/UF`), so PDF viewers show
+//! it as the signer named it.
 //!
 //! The verifier reads every file specification the revision adds
 //! ([`crate::pades::IncrementAudit::added_files`]) and requires exactly the envelope and one
 //! file per listed entry, each with the listed size, type and SHA-256 (`attachment_mismatch`);
-//! any other file in the revision is refused (`unexpected_attachment`). The engine checks the
+//! any other file in the revision is refused (`unexpected_attachment`), and so is any change to
+//! the catalog but the listing of exactly these files ([`crate::pades::IncrementAudit::listed_files`],
+//! [`is_listed_form`]). The engine checks the
 //! form of the files only: which types and sizes a host accepts, and whether a file is safe to
 //! open, is the host's business (a hosted service scans them).
 
@@ -192,6 +196,90 @@ pub fn filespec_name(field_id: &str, index: usize) -> String {
     format!("signpdf-attachment-{field_id}-{}", index + 1)
 }
 
+/// The name a PDF viewer lists a signer's file under: the name the signer gave, without any path
+/// (only what follows the last slash or backslash), control or direction characters, or
+/// surrounding spaces, at most 200 characters, and `attachment` when nothing is left. A name
+/// that passes [`check_file_name`] is its own display name.
+///
+/// The signer's revision lists each file in the catalog's `/Names /EmbeddedFiles` tree under its
+/// display name, numbered ([`numbered`]) when the document already lists a file by that name,
+/// and gives the file specification the same `/UF`, so Edge, Acrobat and other viewers show the
+/// file as the signer named it. The `/F` stays [`filespec_name`], by which the verifier finds it.
+pub fn display_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let clean: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !is_direction_mark(*c))
+        .collect();
+    let trimmed: String = clean.trim().chars().take(200).collect();
+    let trimmed = trimmed.trim_end();
+    if trimmed.is_empty() {
+        "attachment".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Unicode direction and invisible formatting characters a file name could use to look like
+/// another (`invoice\u{202E}fdp.exe`).
+fn is_direction_mark(c: char) -> bool {
+    matches!(c,
+        '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}')
+}
+
+/// `name` numbered `n` (from 2), before its extension: `report.pdf` becomes `report (2).pdf`,
+/// `notes` becomes `notes (2)`.
+pub fn numbered(name: &str, n: u32) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => {
+            format!("{stem} ({n}).{ext}")
+        }
+        _ => format!("{name} ({n})"),
+    }
+}
+
+/// The most numbered forms [`listed_name`] tries.
+pub const MAX_NUMBERED: u32 = 999;
+
+/// The name to list a file called `name` under, given the names the document's attachment tree
+/// already holds: its [`display_name`], or the first free [`numbered`] form of it; `None` when
+/// all of them are taken (the files are then not listed).
+pub fn listed_name(name: &str, taken: &dyn Fn(&str) -> bool) -> Option<String> {
+    let base = display_name(name);
+    if !taken(&base) {
+        return Some(base);
+    }
+    (2..=MAX_NUMBERED)
+        .map(|n| numbered(&base, n))
+        .find(|c| !taken(c))
+}
+
+/// Whether `keys` are the names [`listed_name`] gives, one after the other, to `keys.len()` files
+/// called `name`, when the tree holds `taken` and the keys themselves (in any order) are not.
+/// Files whose names have the same [`display_name`] are numbered in the order they are written,
+/// which only changes which of them gets which number.
+pub fn are_first_free_names(keys: &[&str], name: &str, taken: &dyn Fn(&str) -> bool) -> bool {
+    let mut given: Vec<String> = Vec::new();
+    for _ in keys {
+        match listed_name(name, &|c| taken(c) || given.iter().any(|g| g == c)) {
+            Some(k) => given.push(k),
+            None => return false,
+        }
+    }
+    let mut keys: Vec<&str> = keys.to_vec();
+    keys.sort_unstable();
+    given.sort_unstable();
+    keys.iter().zip(&given).all(|(k, g)| *k == g.as_str())
+}
+
+/// Whether `listed` is a name the engine lists a file called `name` under: its
+/// [`display_name`], or a [`numbered`] form of it.
+pub fn is_listed_form(listed: &str, name: &str) -> bool {
+    let base = display_name(name);
+    listed == base || (2..=MAX_NUMBERED).any(|n| listed == numbered(&base, n))
+}
+
 /// What the field shows on the page: the file names, separated by commas.
 pub fn display(files: &[AttachedFile]) -> String {
     files
@@ -258,5 +346,58 @@ mod tests {
         .unwrap();
         assert_eq!(u.data, b"hi");
         assert_eq!(filespec_name("f1", 0), "signpdf-attachment-f1-1");
+    }
+
+    #[test]
+    fn display_names_drop_paths_and_hidden_characters() {
+        assert_eq!(display_name("PO-2026-118.pdf"), "PO-2026-118.pdf");
+        assert_eq!(display_name("C:\\Users\\x\\scan.png"), "scan.png");
+        assert_eq!(display_name("../../etc/passwd"), "passwd");
+        assert_eq!(display_name("a\u{202E}fdp.exe"), "afdp.exe");
+        assert_eq!(display_name("tab\there.txt"), "tabhere.txt");
+        assert_eq!(display_name("  é.pdf  "), "é.pdf");
+        assert_eq!(display_name("dir/"), "attachment");
+        assert_eq!(display_name(&"x".repeat(300)).chars().count(), 200);
+    }
+
+    #[test]
+    fn listed_names_are_numbered_before_the_extension() {
+        assert_eq!(numbered("report.pdf", 2), "report (2).pdf");
+        assert_eq!(numbered("notes", 3), "notes (3)");
+        assert_eq!(numbered(".env", 2), ".env (2)");
+        let taken = ["a.pdf", "a (2).pdf"];
+        let is_taken = |n: &str| taken.contains(&n);
+        assert_eq!(
+            listed_name("a.pdf", &is_taken).as_deref(),
+            Some("a (3).pdf")
+        );
+        assert_eq!(listed_name("b.pdf", &is_taken).as_deref(), Some("b.pdf"));
+        let all = |n: &str| n.starts_with("c");
+        assert_eq!(listed_name("c.pdf", &all), None);
+        assert!(!is_listed_form("a (1000).pdf", "a.pdf"));
+        assert!(is_listed_form("a (3).pdf", "a.pdf"));
+        assert!(is_listed_form("a.pdf", "a.pdf"));
+        assert!(!is_listed_form("b.pdf", "a.pdf"));
+        assert!(!is_listed_form("a (1).pdf", "a.pdf"));
+        assert!(!is_listed_form("invoice.pdf", "a.pdf"));
+    }
+
+    #[test]
+    fn listed_names_must_be_the_first_free_ones() {
+        let taken = |n: &str| n == "a (2).pdf";
+        assert!(are_first_free_names(&["a.pdf"], "a.pdf", &taken));
+        assert!(are_first_free_names(
+            &["a (3).pdf", "a.pdf"],
+            "a.pdf",
+            &taken
+        ));
+        // A number skipped, or a name the tree holds, is not what the engine writes.
+        assert!(!are_first_free_names(&["a (3).pdf"], "a.pdf", &taken));
+        assert!(!are_first_free_names(
+            &["a.pdf", "a (4).pdf"],
+            "a.pdf",
+            &taken
+        ));
+        assert!(!are_first_free_names(&["a (7).pdf"], "a.pdf", &|_| false));
     }
 }

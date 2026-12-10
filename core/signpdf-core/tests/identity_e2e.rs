@@ -120,6 +120,7 @@ fn a_token_issued_to_another_application_does_not_prepare_as_its_user() {
         "nonce": compute_nonce(&key.public_sec1(), &sha256_hex(&pdf)),
     }));
     let request = PrepareRequest {
+        opening: None,
         title: "Offer".into(),
         signers: vec![spec("s1", "Bob", "bob@example.com", 1)],
         fields: vec![],
@@ -168,6 +169,7 @@ fn a_preparer_acting_through_an_app_is_reported_with_the_app() {
             claims["act"] = a;
         }
         let request = PrepareRequest {
+            opening: None,
             title: "Offer".into(),
             signers: vec![spec("s1", "Bob", "bob@example.com", 1)],
             fields: vec![],
@@ -298,6 +300,7 @@ fn an_unverified_email_can_neither_prepare_nor_sign() {
             claims[claim] = value.clone();
         }
         let request = PrepareRequest {
+            opening: None,
             title: "Offer".into(),
             signers: vec![open_slot()],
             fields: vec![],

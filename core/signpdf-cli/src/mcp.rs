@@ -175,6 +175,7 @@ mod tests {
         let prepared = prepare(
             &pdf,
             &PrepareRequest {
+                opening: None,
                 title: "MCP test".into(),
                 signers: vec![SignerSpec {
                     id: "s1".into(),
