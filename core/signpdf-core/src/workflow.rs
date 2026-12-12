@@ -53,7 +53,7 @@ use crate::pades::{
 use crate::schema;
 use crate::trust::{IdentityCheck, IdentityTrust, SigningTimeEvidence, TrustStore};
 use crate::util::{now_rfc3339, now_unix, rfc3339_from_unix, try_now_unix, unix_from_rfc3339};
-use crate::SCHEMA_VERSION;
+use crate::{LIVE_SCHEMA_VERSION, SCHEMA_VERSION};
 
 /// File name of the embedded workflow envelope inside the PDF.
 pub const ENVELOPE_NAME: &str = "signpdf-envelope.json";
@@ -130,6 +130,12 @@ pub struct PrepareRequest {
     /// providers' clients. Part of the prepared terms ([`Envelope::opening`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening: Option<crate::opening::OpeningTerms>,
+    /// Prepare a **test document** ([`Envelope::test`], envelope schema version 15): every page
+    /// gets the engine's test stamp ("TEST - not a legal signature", [`pades::stamp_test_pages`]),
+    /// and every verifier reports the document as a test, never valid. For a signing service's
+    /// test environment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test: bool,
 }
 
 /// A request to sign (or decline) a document.
@@ -319,6 +325,10 @@ pub struct SignatureStatus {
     /// falls short of the slot: [`IdentityTrust`]), when it was checked.
     #[serde(default)]
     pub identity_trust: String,
+    /// The identity comes from a test anchor ([`crate::trust::TrustStore::test_issuers`]): a test signature, never a
+    /// legal one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test: bool,
     /// Short, human-comparable verification code (first 8 hex of the signer fingerprint). Matches
     /// the `Sig <code>` printed in the visible signature appearance, so a viewer can confirm the
     /// chrome they see corresponds to a cryptographically verified signature.
@@ -456,6 +466,12 @@ pub struct VerificationReport {
     /// yet" rather than "not trusted".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trusted_time_pending: bool,
+    /// A signature comes from a **test anchor** ([`crate::trust::TrustStore::test_issuers`]), such as a signing
+    /// service's sandbox: "Test document: not a legal signature". Hosts say this first. The
+    /// document is then never [`VerificationReport::valid`]; `integrity_ok` still says whether it
+    /// is intact.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test: bool,
     /// Total length of the verified document, in bytes.
     pub original_len: usize,
     /// SHA-256 (hex) of the verified document.
@@ -1126,7 +1142,13 @@ fn prepare_inner(
 
     let now = now_rfc3339();
     let mut envelope = Envelope {
-        schema_version: SCHEMA_VERSION,
+        // A live document keeps version 14, byte for byte what earlier builds wrote; only a test
+        // document needs version 15 ([`LIVE_SCHEMA_VERSION`]).
+        schema_version: if request.test {
+            SCHEMA_VERSION
+        } else {
+            LIVE_SCHEMA_VERSION
+        },
         envelope_id: crypto::random_id(),
         title: request.title.clone(),
         created_by: identity.email.clone(),
@@ -1147,11 +1169,12 @@ fn prepare_inner(
         audit_log: Vec::new(),
         service_link: request.service_link.clone(),
         verify_at: request.verify_at.clone(),
-        // Every envelope this build prepares is of SCHEMA_VERSION (12): the signers choose their
-        // initials.
+        // Every envelope this build prepares is of version 14 or 15: the signers choose their
+        // initials (`signer-v1`, from version 12).
         initials_rule: Some(InitialsRule::SignerV1),
         stamp: request.stamp.clone(),
         opening: request.opening.clone(),
+        test: request.test,
     };
     tamper(&mut envelope);
 
@@ -1196,6 +1219,18 @@ fn prepare_inner(
         },
     )
     .map_err(|e| SignPdfError::Workflow(format!("stamping document id failed: {e}")))?;
+    // A test document carries the test stamp on every page, in the same preparer revision.
+    let stamped = if envelope.test {
+        let fields: Vec<(u32, [f32; 4])> = envelope
+            .fields
+            .iter()
+            .map(|f| (f.page, field_rect(f)))
+            .collect();
+        pades::stamp_test_pages(&stamped, &fields)
+            .map_err(|e| SignPdfError::Workflow(format!("stamping the test stamp failed: {e}")))?
+    } else {
+        stamped
+    };
     let product = product_name(&envelope);
     let opts = SignOptions {
         appearance: SignAppearance {
@@ -2388,7 +2423,7 @@ fn verify_inner(
             ),
         );
         report.envelope = final_env.ok();
-        return Ok(finish(report));
+        return Ok(finish(report, trust));
     }
     for (i, s) in sigs.iter().enumerate() {
         if let Some(e) = &s.structure_error {
@@ -2499,7 +2534,7 @@ fn verify_inner(
     if !report.integrity_ok {
         // Without sound signatures the revision chain cannot be trusted; stop here.
         report.envelope = final_env.ok();
-        return Ok(finish(report));
+        return Ok(finish(report, trust));
     }
     let final_env = final_env?;
 
@@ -2613,7 +2648,7 @@ fn verify_inner(
                     .revision(revisions.len() as u32),
                 );
                 report.envelope = Some(final_env);
-                return Ok(finish(report));
+                return Ok(finish(report, trust));
             }
         }
     }
@@ -2778,7 +2813,7 @@ fn verify_inner(
         report.pades_level = pades_level(&report, &ends, dss_spans_trusted).into();
     }
     report.envelope = Some(final_env);
-    Ok(finish(report))
+    Ok(finish(report, trust))
 }
 
 /// Check document timestamp `j` of `scan`, which ends the increments starting at `start`: they
@@ -2997,8 +3032,47 @@ fn revision_name(status: &SignatureStatus) -> String {
 }
 
 /// Derive the headline verdict.
-fn finish(mut report: VerificationReport) -> VerificationReport {
+fn finish(mut report: VerificationReport, trust: &TrustStore) -> VerificationReport {
     report.valid = report.integrity_ok && report.identities_trusted;
+    // A signature from a test anchor (a signing service's sandbox provider) is a test signature:
+    // said first, and never valid, whatever else holds. Its integrity is still checked and shown.
+    let mut tests = Vec::new();
+    for s in report
+        .preparer
+        .iter_mut()
+        .chain(report.signatures.iter_mut())
+    {
+        if !s.idp_issuer.is_empty() && trust.is_test_issuer(&s.idp_issuer) {
+            s.test = true;
+            tests.push((s.index, s.signer_id.clone()));
+        }
+    }
+    if report.test && tests.is_empty() {
+        // Prepared as a test document (its envelope or a test stamp), by a real issuer.
+        if let Some(p) = report.preparer.as_mut() {
+            p.test = true;
+        }
+        report.valid = false;
+        report.record(Finding::new(
+            m::TEST_DOCUMENT,
+            "TEST DOCUMENT: not a legal signature; it was prepared as a test document and carries \
+             the test stamp",
+        ));
+    } else if !tests.is_empty() {
+        report.test = true;
+        report.valid = false;
+        let (index, signer) = tests.swap_remove(0);
+        let mut f = Finding::new(
+            m::TEST_DOCUMENT,
+            "TEST DOCUMENT: not a legal signature; it was signed with a test identity provider \
+             (a signing service's test environment)",
+        )
+        .revision(index);
+        if !signer.is_empty() {
+            f = f.signer(signer);
+        }
+        report.record(f);
+    }
     if report.integrity_ok && !report.identities_trusted {
         let untrusted: Vec<IdentityTrust> = report
             .preparer
@@ -3107,6 +3181,8 @@ fn check_preparer_revision(
             Ok(audit) => {
                 problems.extend(coded(m::FORBIDDEN_CHANGE, audit.violations));
                 let mut widgets = 0;
+                // Test stamps per page ([`pades::stamp_test_pages`]).
+                let mut test_stamps = vec![0u32; audit.pages as usize];
                 for a in &audit.added_annotations {
                     problems.extend(coded(
                         m::UNEXPECTED_ANNOTATION,
@@ -3145,6 +3221,26 @@ fn check_preparer_revision(
                                 ),
                             ));
                         }
+                        ("Stamp", _)
+                            if a.is_new_object
+                                && a.name.as_deref() == Some(pades::TEST_STAMP_NAME) =>
+                        {
+                            // A test stamp makes the document a test one, whatever the envelope
+                            // says: it never makes one valid.
+                            report.test = true;
+                            if let Some(n) = test_stamps.get_mut(a.page_index as usize) {
+                                *n += 1;
+                            }
+                            if !env.test {
+                                problems.push(Finding::new(
+                                    m::UNEXPECTED_ANNOTATION,
+                                    "the preparer revision added a test stamp to a document not \
+                                     prepared as a test",
+                                ));
+                            }
+                            problems
+                                .extend(coded(m::TEST_STAMP_MISMATCH, pades::check_test_stamp(a)));
+                        }
                         _ => problems.push(Finding::new(
                             m::UNEXPECTED_ANNOTATION,
                             format!(
@@ -3152,6 +3248,15 @@ fn check_preparer_revision(
                                 a.subtype
                             ),
                         )),
+                    }
+                }
+                if env.test {
+                    report.test = true;
+                    if test_stamps.iter().any(|n| *n != 1) {
+                        problems.push(Finding::new(
+                            m::TEST_STAMP_MISMATCH,
+                            "a test document must carry exactly one test stamp on every page",
+                        ));
                     }
                 }
                 if widgets != 1 {
@@ -3766,6 +3871,7 @@ fn intent(env: &Envelope) -> serde_json::Value {
         "initials_rule": env.initials_rule,
         "stamp": env.stamp,
         "opening": env.opening,
+        "test": env.test,
     })
 }
 
@@ -5828,6 +5934,7 @@ mod tests {
         };
         let env = Envelope {
             opening: None,
+            test: false,
             schema_version: SCHEMA_VERSION,
             envelope_id: "env-test".into(),
             title: "T".into(),

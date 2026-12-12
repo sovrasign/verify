@@ -105,6 +105,7 @@ fn nda_request(pdf: &[u8], preparer: &Identity) -> PrepareRequest {
     );
     PrepareRequest {
         opening: None,
+        test: false,
         title: "FFI NDA".to_string(),
         signers: vec![
             SignerSpec {
@@ -1332,7 +1333,7 @@ fn ffi_documents_are_combined_prepared_and_cut_out() {
     let (code, env) = ffi_pdf_call(signpdf_read_envelope, &prepared);
     assert_eq!(code, SIGNPDF_OK);
     let env: serde_json::Value = serde_json::from_slice(&env).unwrap();
-    assert_eq!(env["schema_version"], signpdf_core::SCHEMA_VERSION);
+    assert_eq!(env["schema_version"], signpdf_core::LIVE_SCHEMA_VERSION);
     assert_eq!(env["documents"], index["documents"]);
 
     let extract = |pdf: &[u8], i: usize| {

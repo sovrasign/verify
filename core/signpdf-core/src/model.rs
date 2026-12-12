@@ -684,6 +684,12 @@ pub struct Envelope {
     /// client registrations of the tenant's own identity providers. Part of the prepared terms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening: Option<crate::opening::OpeningTerms>,
+    /// From envelope schema version 15: a **test document**, prepared in a signing service's test
+    /// environment. Every page carries the engine's test stamp ("TEST - not a legal signature",
+    /// [`crate::pades::stamp_test_pages`]), and the verifier reports the document as a test, never
+    /// valid. Part of the prepared terms. Absent (always, before version 15): not a test document.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test: bool,
 }
 
 /// The colour of the document-ID stamp, from a fixed palette so that every stamp keeps its dark

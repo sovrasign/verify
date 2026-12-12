@@ -73,6 +73,11 @@ corpus/
                           binding (record payload v3), and every signer revision verifies as
                           the engine's own rebuild (the closed set). No opening-v1 record: the
                           demo has no attestor; tests/opening_binding.rs signs and checks those
+  v15/
+    2026-12-12-3ab62a4/   the v14 documents in schema 15, none a test document: made by the
+                          one commit that wrote live documents as 15 (later builds write live
+                          documents as 14 and only test documents as 15); tests/test_anchor.rs
+                          prepares and checks test documents and their test stamp
   newer/
     schema-v1000.pdf      a sound document whose envelope claims version 1000
 ```
