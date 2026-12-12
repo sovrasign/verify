@@ -502,6 +502,7 @@ fn envelope() -> impl Strategy<Value = Envelope> {
                 ),
             )| Envelope {
                 opening: None,
+                test: false,
                 schema_version,
                 envelope_id,
                 title,
@@ -632,6 +633,7 @@ proptest! {
         let status: Vec<SignerStatus> = slots.iter().map(|s| s.1).collect();
         let env = Envelope {
             opening: None,
+            test: false,
             schema_version: signpdf_core::SCHEMA_VERSION,
             envelope_id: "e".into(),
             title: "t".into(),

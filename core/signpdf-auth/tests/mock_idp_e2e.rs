@@ -335,6 +335,7 @@ fn token_obtained_via_oidc_signs_and_verifies_a_real_document() {
 
     let prepare_req = PrepareRequest {
         opening: None,
+        test: false,
         title: "OIDC NDA".into(),
         signers: vec![SignerSpec {
             id: "s1".into(),

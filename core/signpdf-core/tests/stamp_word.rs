@@ -10,7 +10,7 @@ use common::*;
 use signpdf_core::workflow::testing::sign_malicious;
 use signpdf_core::{
     completion_certificate, completion_certificate_named, container, prepare, read_envelope, sign,
-    verify, IdStamp, SigningOrder, StampColor, SCHEMA_VERSION,
+    verify, IdStamp, SigningOrder, StampColor,
 };
 
 /// A one-signer document for Alice with a signature field and the stamp `stamp`.
@@ -53,7 +53,7 @@ fn in_hex(hay: &[u8], text: &str) -> bool {
 fn a_chosen_word_and_colour_are_drawn_signed_and_verified() {
     let prepared = prepared_with(green("Example")).unwrap();
     let env = read_envelope(&prepared).unwrap();
-    assert_eq!(env.schema_version, SCHEMA_VERSION);
+    assert_eq!(env.schema_version, signpdf_core::LIVE_SCHEMA_VERSION);
     assert_eq!(env.stamp, green("Example"));
     let id = env.envelope_id.clone();
     assert!(contains(&prepared, format!("(Example {id})").as_bytes()));

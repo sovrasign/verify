@@ -225,7 +225,7 @@ fn a_prepare_request_may_still_name_the_version_3_requirement() {
     assert_eq!(req.signers[1].identity_policy.min_level, Level::L1);
     let prepared = prepare(&pdf, &req, &key).unwrap();
     let env = read_envelope(&prepared).unwrap();
-    assert_eq!(env.schema_version, signpdf_core::SCHEMA_VERSION);
+    assert_eq!(env.schema_version, signpdf_core::LIVE_SCHEMA_VERSION);
     assert_eq!(env.signers[0].identity_policy.min_level, Level::L3);
     // Both names at once are refused.
     json["signers"][0]["identity_policy"]["min_level"] = "L3".into();

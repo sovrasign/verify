@@ -1175,6 +1175,7 @@ fn cmd_prepare(
 
     let request = PrepareRequest {
         opening: None,
+        test: false,
         title: spec.title,
         signers,
         fields: spec.fields,
@@ -1645,7 +1646,9 @@ fn timestamp_line(ts: &signpdf_core::TimestampStatus) -> String {
 fn print_report(report: &VerificationReport) {
     println!(
         "Verification: {}",
-        if report.valid {
+        if report.test {
+            "TEST DOCUMENT - NOT A LEGAL SIGNATURE"
+        } else if report.valid {
             "VALID"
         } else if report.trusted_time_pending {
             "INTACT, WAITING FOR A TRUSTED TIMESTAMP"
@@ -2209,6 +2212,7 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
     let prep_dev = mint_dev_identity(&preparer_key, &sha256_hex(&pdf), alice_email, false)?;
     let request = PrepareRequest {
         opening: None,
+        test: false,
         title: "Mutual NDA".into(),
         signers: vec![
             SignerSpec {
@@ -2670,6 +2674,7 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
     )?;
     let request = PrepareRequest {
         opening: None,
+        test: false,
         title: "Services agreement with schedules".into(),
         signers: vec![
             SignerSpec {
@@ -3183,6 +3188,7 @@ mod tests {
         let prep = mint_dev_identity(&pk, &sha256_hex(&pdf), "alice@example.com", false).unwrap();
         let request = PrepareRequest {
             opening: None,
+            test: false,
             title: "Live TSA".into(),
             signers: vec![SignerSpec {
                 id: "s1".into(),
