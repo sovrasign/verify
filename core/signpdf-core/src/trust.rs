@@ -290,6 +290,15 @@ pub struct TrustedIssuer {
     /// issuer (the least a verified email shows). See [`TrustStore::issuer_kind`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<IssuerKind>,
+    /// A **test anchor**: the provider a signing service uses for its sandbox (test envelopes,
+    /// signed with a test key apart from its live one). A signature whose identity comes from it
+    /// is a test signature: the report says "Test document: not a legal signature" and the
+    /// document is never valid, however sound its cryptography ([`VerificationReport::test`]).
+    /// Merging only ever turns it on.
+    ///
+    /// [`VerificationReport::test`]: crate::workflow::VerificationReport::test
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test: bool,
 }
 
 /// A JWKS as an issuer publishes it (`{"keys": [...]}`), read with each key's validity window
@@ -643,6 +652,24 @@ impl TrustStore {
             .unwrap_or(IssuerKind::EmailCode)
     }
 
+    /// A sign-in with `iss` comes from a test anchor ([`TrustedIssuer::test`]): any entry that
+    /// matches it is marked `test`.
+    pub fn is_test_issuer(&self, iss: &str) -> bool {
+        self.issuers
+            .iter()
+            .any(|t| t.test && issuer_matches(&t.issuer, iss, None))
+    }
+
+    /// Mark `issuer` as a test anchor, or not ([`TrustedIssuer::test`]). The issuer must be in
+    /// the store.
+    pub fn set_issuer_test(&mut self, issuer: &str, on: bool) -> Result<()> {
+        let entry = self
+            .entry(issuer)
+            .ok_or_else(|| SignPdfError::Oidc(format!("issuer {issuer} is not in the store")))?;
+        entry.test = on;
+        Ok(())
+    }
+
     /// Record what a sign-in with `issuer` shows ([`TrustedIssuer::kind`]); `None` returns it to
     /// the default. The issuer must be in the store.
     pub fn set_issuer_kind(&mut self, issuer: &str, kind: Option<IssuerKind>) -> Result<()> {
@@ -796,6 +823,7 @@ impl TrustStore {
                 }
             }
             entry.requires_trusted_time |= iss.requires_trusted_time;
+            entry.test |= iss.test;
             entry.kind = match (entry.kind, iss.kind) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),

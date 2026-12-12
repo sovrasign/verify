@@ -372,6 +372,7 @@ function renderRevision(s) {
   const head = el("div");
   const kindName = word("kind_", s.kind);
   head.append(el("strong", s.signer_id ? t("slot", { kind: kindName, id: s.signer_id }) : kindName));
+  if (s.test) head.append(tag(t("tag_test"), "test"));
   head.append(tag(s.valid ? t("valid") : t("not_valid"), s.valid ? "ok" : "bad"));
   if (s.identity_trust) {
     const kind = { trusted: "ok", "insecure-dev": "warn", "no-trusted-time": "warn" }[s.identity_trust] || "bad";
@@ -520,7 +521,14 @@ function renderReport(report) {
   lastError = null;
   document.getElementById("result").hidden = false;
   const verdict = document.getElementById("verdict");
-  if (report.valid) {
+  // A test signature (from a signing service's sandbox, whose provider the trust store marks as a
+  // test anchor) is said first, before anything else: such a document is never valid.
+  if (report.test) {
+    verdict.className = "verdict test";
+    verdict.replaceChildren(el("strong", t("verdict_test")));
+    verdict.append(el("div", t("test_note")));
+    verdict.append(el("div", report.integrity_ok ? t("test_intact") : t("test_broken")));
+  } else if (report.valid) {
     verdict.className = "verdict ok";
     verdict.textContent = t("verdict_valid");
   } else if (report.trusted_time_pending) {

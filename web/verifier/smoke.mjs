@@ -129,4 +129,22 @@ if (t.code === 0 && JSON.parse(new TextDecoder().decode(t.out)).valid) {
   console.error("tampered document verified!");
   process.exit(1);
 }
+// A test anchor (Run 69): the same document, with its provider marked `test` in the trust store,
+// is a test document: said first, never valid, and every word of it exists in every language.
+{
+  const issuer = report.preparer.idp_issuer;
+  const t = { allow_insecure_dev_issuer: true, issuers: [{ issuer, name: "Sandbox", keys: [], audiences: [], test: true }] };
+  const tv = call("signpdf_verify", pdf, encode(t));
+  const tr = JSON.parse(new TextDecoder().decode(tv.out));
+  if (tv.code !== 0 || !tr.test || tr.valid || !tr.signatures.every((s) => s.test)
+      || !(tr.findings || []).some((f) => f.code === "test_document")) {
+    console.error("a test anchor does not make a test document", tv.code, tr.test, tr.valid, tr.messages);
+    process.exit(1);
+  }
+  if (I18N.t("en", "verdict_test") !== "Test document: not a legal signature"
+      || I18N.t("fr", "verdict_test") === I18N.t("en", "verdict_test")) {
+    console.error("the test verdict words are wrong", I18N.t("en", "verdict_test"));
+    process.exit(1);
+  }
+}
 console.log("browser verifier smoke test passed");

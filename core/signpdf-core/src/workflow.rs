@@ -319,6 +319,10 @@ pub struct SignatureStatus {
     /// falls short of the slot: [`IdentityTrust`]), when it was checked.
     #[serde(default)]
     pub identity_trust: String,
+    /// The identity comes from a test anchor ([`crate::trust::TrustedIssuer::test`]): a test signature, never a
+    /// legal one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test: bool,
     /// Short, human-comparable verification code (first 8 hex of the signer fingerprint). Matches
     /// the `Sig <code>` printed in the visible signature appearance, so a viewer can confirm the
     /// chrome they see corresponds to a cryptographically verified signature.
@@ -456,6 +460,12 @@ pub struct VerificationReport {
     /// yet" rather than "not trusted".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trusted_time_pending: bool,
+    /// A signature comes from a **test anchor** ([`crate::trust::TrustedIssuer::test`]), such as a signing
+    /// service's sandbox: "Test document: not a legal signature". Hosts say this first. The
+    /// document is then never [`VerificationReport::valid`]; `integrity_ok` still says whether it
+    /// is intact.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test: bool,
     /// Total length of the verified document, in bytes.
     pub original_len: usize,
     /// SHA-256 (hex) of the verified document.
@@ -2388,7 +2398,7 @@ fn verify_inner(
             ),
         );
         report.envelope = final_env.ok();
-        return Ok(finish(report));
+        return Ok(finish(report, trust));
     }
     for (i, s) in sigs.iter().enumerate() {
         if let Some(e) = &s.structure_error {
@@ -2499,7 +2509,7 @@ fn verify_inner(
     if !report.integrity_ok {
         // Without sound signatures the revision chain cannot be trusted; stop here.
         report.envelope = final_env.ok();
-        return Ok(finish(report));
+        return Ok(finish(report, trust));
     }
     let final_env = final_env?;
 
@@ -2613,7 +2623,7 @@ fn verify_inner(
                     .revision(revisions.len() as u32),
                 );
                 report.envelope = Some(final_env);
-                return Ok(finish(report));
+                return Ok(finish(report, trust));
             }
         }
     }
@@ -2778,7 +2788,7 @@ fn verify_inner(
         report.pades_level = pades_level(&report, &ends, dss_spans_trusted).into();
     }
     report.envelope = Some(final_env);
-    Ok(finish(report))
+    Ok(finish(report, trust))
 }
 
 /// Check document timestamp `j` of `scan`, which ends the increments starting at `start`: they
@@ -2997,8 +3007,36 @@ fn revision_name(status: &SignatureStatus) -> String {
 }
 
 /// Derive the headline verdict.
-fn finish(mut report: VerificationReport) -> VerificationReport {
+fn finish(mut report: VerificationReport, trust: &TrustStore) -> VerificationReport {
     report.valid = report.integrity_ok && report.identities_trusted;
+    // A signature from a test anchor (a signing service's sandbox provider) is a test signature:
+    // said first, and never valid, whatever else holds. Its integrity is still checked and shown.
+    let mut tests = Vec::new();
+    for s in report
+        .preparer
+        .iter_mut()
+        .chain(report.signatures.iter_mut())
+    {
+        if !s.idp_issuer.is_empty() && trust.is_test_issuer(&s.idp_issuer) {
+            s.test = true;
+            tests.push((s.index, s.signer_id.clone()));
+        }
+    }
+    if !tests.is_empty() {
+        report.test = true;
+        report.valid = false;
+        let (index, signer) = tests.swap_remove(0);
+        let mut f = Finding::new(
+            m::TEST_DOCUMENT,
+            "TEST DOCUMENT: not a legal signature; it was signed with a test identity provider \
+             (a signing service's test environment)",
+        )
+        .revision(index);
+        if !signer.is_empty() {
+            f = f.signer(signer);
+        }
+        report.record(f);
+    }
     if report.integrity_ok && !report.identities_trusted {
         let untrusted: Vec<IdentityTrust> = report
             .preparer

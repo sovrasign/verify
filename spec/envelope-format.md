@@ -750,7 +750,7 @@ A trust store is a JSON object:
 
 | Member | Meaning |
 | --- | --- |
-| `issuers` | array of `{issuer, name, jwks_uri?, keys, audiences, requires_trusted_time?, kind?}`; `keys` are JWKs (RFC 7517) that MAY carry `not_before`, `not_after`, `distrusted_after` (RFC 3339) and the informational `first_seen`, `last_seen`; `audiences` are the applications (`aud`) accepted for the issuer, an empty list accepting none; `kind` is `email-code`, `account` or `organization` |
+| `issuers` | array of `{issuer, name, jwks_uri?, keys, audiences, requires_trusted_time?, kind?, test?}`; `keys` are JWKs (RFC 7517) that MAY carry `not_before`, `not_after`, `distrusted_after` (RFC 3339) and the informational `first_seen`, `last_seen`; `audiences` are the applications (`aud`) accepted for the issuer, an empty list accepting none; `kind` is `email-code`, `account` or `organization`; `test: true` marks a **test anchor** (below) |
 | `tsa_anchors` | array of base64 DER certificates: the roots of trusted time-stamp authorities |
 | `tsa_distrusted` | OPTIONAL array of `{cert_sha256, distrusted_after, name?}`: a timestamp whose chain holds the certificate with that SHA-256 (hex of its DER) and whose `genTime` is at or after `distrusted_after` (RFC 3339) is **not trusted** (warning `tsa_distrusted`); earlier ones still are. A chain certificate matches when its DER, or its other valid encoding (an ECDSA signature `(r, s)` as `(r, n - s)`), has that SHA-256; a certificate whose outer `signatureAlgorithm` differs from `tbsCertificate.signature` is refused. Merging two stores keeps the earlier time |
 | `allow_insecure_dev_issuer` | MUST be `false` in any list used for real documents |
@@ -764,6 +764,13 @@ pinned for it. When the key has a window, or the issuer `requires_trusted_time`,
 `no-trusted-time`, which is not an integrity failure. A key's window comes from the trust store
 only; window members in an archived JWK MUST be ignored. Merging two stores never widens a
 window. The full rules are `docs/SECURITY_MODEL.md` §3.
+
+An issuer marked `test` is a **test anchor**: the identity provider a signing service uses for
+its sandbox, with keys apart from its live ones. A signature whose identity token comes from a
+test anchor is a test signature, trusted or not: the report sets `test` (on the document and on
+that signature), records the finding `test_document`, and the document is never `valid`;
+`integrity_ok` still tells whether it is intact. Verifiers MUST say "Test document: not a legal
+signature" before anything else. Merging two stores keeps the mark when either has it.
 
 ### 9.2 The signed trust list
 
@@ -952,7 +959,7 @@ Before this specification is final:
 Generated from `core/signpdf-core/src/messages.rs` (`CODES`); `tests/format_spec.rs` checks that
 every code there is listed here.
 
-### Findings that make a document invalid (75 codes)
+### Findings that make a document invalid (76 codes)
 
 | Code | English fallback |
 | --- | --- |
@@ -1033,6 +1040,7 @@ every code there is listed here.
 | `opening_intent_changed` | The signature does not match what the signer reviewed. |
 | `opening_increment_not_allowed` | A signature confirmed at opening changed more than the signer's own answers and signature. |
 | `opening_reused` | A confirmation at opening was used for more than one signature. |
+| `test_document` | Test document: not a legal signature. It was signed in a test environment. |
 
 ### Warnings (11 codes)
 

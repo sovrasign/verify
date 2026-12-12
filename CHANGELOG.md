@@ -14,6 +14,14 @@ While a version is being prepared its heading says `unreleased`; tagging it give
 
 ## [0.3.0] - unreleased
 
+- Test anchors (Run 69): a trust store or signed trust list may mark an issuer `"test": true`,
+  the identity provider of a signing service's test environment. A signature whose identity comes
+  from it is a test signature, trusted or not: the report sets `test` (document and signature),
+  records the error `test_document`, and the document is never `valid` (`integrity_ok` still
+  says whether it is intact). The browser verifier says first "Test document: not a legal
+  signature" in its ten languages; the CLI and the certificate of completion say it in their
+  verdict. Merging stores only turns the mark on. Stores without it read and verify as before.
+
 - Signer attachments (schema 13 and 14) show in PDF viewers: the signer's revision lists each
   file in the catalog's `/Names /EmbeddedFiles` tree under the name the signer gave it (paths,
   control and direction characters removed, numbered when taken), also its `/UF`; the `/F`

@@ -266,6 +266,8 @@ catalogue! {
         "A signature confirmed at opening changed more than the signer's own answers and signature.");
     OPENING_REUSED = ("opening_reused", Error,
         "A confirmation at opening was used for more than one signature.");
+    TEST_DOCUMENT = ("test_document", Error,
+        "Test document: not a legal signature. It was signed in a test environment.");
 
     // ---- Verification: warnings ---------------------------------------------------------------
     ALGORITHM_ACCEPTED_BY_TIMESTAMP = ("algorithm_accepted_by_timestamp", Warning,

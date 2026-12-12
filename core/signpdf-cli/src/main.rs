@@ -1645,7 +1645,9 @@ fn timestamp_line(ts: &signpdf_core::TimestampStatus) -> String {
 fn print_report(report: &VerificationReport) {
     println!(
         "Verification: {}",
-        if report.valid {
+        if report.test {
+            "TEST DOCUMENT - NOT A LEGAL SIGNATURE"
+        } else if report.valid {
             "VALID"
         } else if report.trusted_time_pending {
             "INTACT, WAITING FOR A TRUSTED TIMESTAMP"
