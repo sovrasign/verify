@@ -200,9 +200,11 @@ pub use workflow::{
 /// their size, type and SHA-256 in the field's value; v14 adds the confirmed-at-opening binding
 /// ([`opening`]: a record's `binding`, the prepared `opening` terms, a slot's `pin` and
 /// `confirm_at_signing`), checks a slot's pin in both binding modes, and holds every signer
-/// revision to the increment the engine regenerates from its inputs.
+/// revision to the increment the engine regenerates from its inputs; v15 adds test documents
+/// (`test`, [`model::Envelope::test`]): prepared in a signing service's test environment, with
+/// the engine's test stamp on every page, and never valid.
 /// See [`schema`] for the versions this build reads.
-pub const SCHEMA_VERSION: u32 = 14;
+pub const SCHEMA_VERSION: u32 = 15;
 
 /// Register the clock the engine reads on `wasm32-unknown-unknown`, which has none of its own
 /// (`std::time::SystemTime::now` traps there). The browser signer registers the page's

@@ -114,7 +114,9 @@ pub fn render_named(report: &VerificationReport, product: &str) -> Vec<u8> {
     )));
     lines.push(Line::Blank);
 
-    let verdict = if report.valid {
+    let verdict = if report.test {
+        "TEST DOCUMENT - not a legal signature: made in a signing service's test environment"
+    } else if report.valid {
         "VALID - intact, and every identity is anchored in the verifier's trust store"
     } else if report.trusted_time_pending {
         "NOT YET VERIFIED - intact, but some identities count only once a trusted timestamp \

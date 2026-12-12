@@ -329,6 +329,17 @@ pub struct TrustStore {
     /// an issuer key, and an issuer key never as an attestor key. Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attestors: Vec<TrustedAttestor>,
+    /// **Test anchors**: the identity providers signing services use for their test
+    /// environments (sandboxes), with keys apart from their live ones. A signature whose identity
+    /// comes from one is a test signature: the report says "Test document: not a legal signature"
+    /// and the document is never valid ([`crate::workflow::VerificationReport::test`]).
+    ///
+    /// Kept apart from [`TrustStore::issuers`] on purpose: an issuer listed here is never trusted
+    /// for an identity, and a verifier that does not know this list (older builds, other
+    /// implementations) ignores it, so to it the provider is unknown and the document not valid.
+    /// Only the `issuer` of each entry is read. Absent: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub test_issuers: Vec<TrustedIssuer>,
 }
 
 /// A service trusted to attest confirmed-at-opening bindings ([`crate::opening`]): its id (the
@@ -584,6 +595,7 @@ impl TrustStore {
             algorithm_policy: None,
             tsa_distrusted: Vec::new(),
             attestors: Vec::new(),
+            test_issuers: Vec::new(),
         }
     }
 
@@ -641,6 +653,25 @@ impl TrustStore {
             .min()
             .or_else(|| builtin_issuer_kind(iss, tid))
             .unwrap_or(IssuerKind::EmailCode)
+    }
+
+    /// A sign-in with `iss` comes from a test anchor ([`TrustStore::test_issuers`]).
+    pub fn is_test_issuer(&self, iss: &str) -> bool {
+        self.test_issuers
+            .iter()
+            .any(|t| issuer_matches(&t.issuer, iss, None))
+    }
+
+    /// List `issuer` as a test anchor ([`TrustStore::test_issuers`]); listing it again changes
+    /// nothing.
+    pub fn add_test_issuer(&mut self, issuer: &str, name: &str) {
+        if !self.is_test_issuer(issuer) {
+            self.test_issuers.push(TrustedIssuer {
+                issuer: issuer.to_string(),
+                name: name.to_string(),
+                ..TrustedIssuer::default()
+            });
+        }
     }
 
     /// Record what a sign-in with `issuer` shows ([`TrustedIssuer::kind`]); `None` returns it to
@@ -817,6 +848,9 @@ impl TrustStore {
         }
         for d in &other.tsa_distrusted {
             self.narrow_tsa_distrust(d.clone());
+        }
+        for t in &other.test_issuers {
+            self.add_test_issuer(&t.issuer, &t.name);
         }
         for a in &other.attestors {
             match self.attestors.iter_mut().find(|x| x.id == a.id) {

@@ -14,6 +14,20 @@ While a version is being prepared its heading says `unreleased`; tagging it give
 
 ## [0.3.0] - unreleased
 
+- Test documents (Run 69). Envelope schema version 15 adds `test`: `prepare` with `test: true`
+  draws the test stamp ("TEST - not a legal signature", `/SignPDFTest`, a fixed look the verifier
+  redraws, error `test_stamp_mismatch`) on every page in the preparer revision. Trust stores and
+  signed trust lists gain `test_issuers`, kept apart from `issuers`: an issuer listed there trusts
+  no identity, and verifiers that do not know the member ignore it, so they find the issuer
+  unknown and the document not valid. A document is a test document when its envelope says
+  `test`, when it carries a test stamp, or when a signature's identity comes from a test issuer:
+  the report sets `test`, records the error `test_document`, and the document is never `valid`
+  (`integrity_ok` still says whether it is intact). The browser verifier says first "Test
+  document: not a legal signature" in its ten languages; the CLI and the certificate of
+  completion say it in their verdict. Verifiers of version 14 refuse a version-15 document as made
+  by a newer version. Documents without `test` are written as version 15 too and verify as
+  before.
+
 - Signer attachments (schema 13 and 14) show in PDF viewers: the signer's revision lists each
   file in the catalog's `/Names /EmbeddedFiles` tree under the name the signer gave it (paths,
   control and direction characters removed, numbered when taken), also its `/UF`; the `/F`

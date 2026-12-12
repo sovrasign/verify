@@ -1,9 +1,9 @@
 # SignPDF envelope format
 
 **Status:** experimental until the first hosted release (§13.1); open items in §14.
-**Envelope schema version:** 14 (the newest this specification describes).
+**Envelope schema version:** 15 (the newest this specification describes).
 **Oldest supported version:** 3.
-**Specification revision:** 14.0 (2026-12-07).
+**Specification revision:** 15.0 (2026-12-12).
 **Licence:** this text is licensed under CC BY 4.0 (`LICENSES/CC-BY-4.0.txt`); the test vectors
 it refers to are CC0 (`LICENSES/CC0-1.0.txt`).
 **Copyright:** 2026 Sovrasign LLC and contributors.
@@ -163,9 +163,9 @@ timestamp; their record's `signed_prefix_len` then includes it.
 
 ## 4. The envelope
 
-### 4.1 Members (schema version 14)
+### 4.1 Members (schema version 15)
 
-Version 14 has the members of version 13, with the prepared `opening` terms, the slot policy's
+Version 15 has the members of version 14, with `test` (§4.9). Version 14 has the members of version 13, with the prepared `opening` terms, the slot policy's
 `pin` and `confirm_at_signing` (§5.3) and the records' `binding` (§5.4, §6.1). Version 13 has the members of version 12, with attachment fields (§4.4, §7.3). Version 12 has the members of version 11, with the initials rule `signer-v1` and the signature
 record's `initials` (§4.6, §6.1). Version 11 has the members of version 10; it changes only what
 the engine draws (§4.8).
@@ -193,6 +193,7 @@ the engine draws (§4.8).
 | `verify_at` | string | yes | from version 7, OPTIONAL: a short verifier address (no scheme, 40 characters at most) the document-ID stamp draws as "Verify at …" |
 | `initials_rule` | string | yes | from version 9, REQUIRED: the rule that gives the letters stamped in a signer's further initials fields (§4.6): `name-v1` in versions 9 to 11, `signer-v1` from version 12, and no other value in either. Absent before version 9, where the email rule applies |
 | `opening` | object | yes | from version 14, OPTIONAL: the terms of confirming the signer at opening (§5.4): `tenant` and `attestor` (non-empty strings), `confirm_first` (boolean) and OPTIONAL `clients` (array of `{iss, client_id}`) |
+| `test` | boolean | yes | from version 15, OPTIONAL: `true` makes the document a **test document** (§4.9); absent means `false`, and a writer omits it then |
 | `stamp` | object | yes | from version 10, OPTIONAL: the document-ID stamp's `word` (1 to 24 ASCII letters, digits and single spaces, starting and ending with a letter or digit) and `color` (`yellow` or `green`), chosen by the preparing host (§4.7). Absent (always, before version 10): the word `SignPDF Document` on yellow |
 
 A writer MUST NOT add members this table does not list for its version. A reader MUST decode a
@@ -203,7 +204,7 @@ silently dropped, because a dropped member would escape the comparison of prepar
 
 The prepared terms are: `schema_version`, `envelope_id`, `title`, every `created_*` member,
 `source_digest`, `source_len`, `documents`, `policy` (including `signature_timestamps`),
-`verify_at`, `initials_rule`, `stamp`, `opening`, each slot's members except `status`, `public_key` and `fingerprint`, and each
+`verify_at`, `initials_rule`, `stamp`, `opening`, `test`, each slot's members except `status`, `public_key` and `fingerprint`, and each
 field's members except `value`. Revision 0 sets them; every later revision MUST carry them
 unchanged (`terms_changed`).
 
@@ -419,6 +420,28 @@ When that row would be smaller than 5 pt, the email goes on its own row above th
 cut in the middle with `…` when it does not fit. The exact drawing is the reference
 implementation's (`pades.rs`, `hero_box`), and the verifier compares it byte for byte (§7.3).
 
+### 4.9 Test documents (`test`, version 15 and later)
+
+A signing service's test environment prepares its documents with `test: true`. Revision 0 then
+also draws the **test stamp** on every page: one `/Stamp` annotation per page named
+`/SignPDFTest`, flagged `/F 196`, whose one line reads `TEST - not a legal signature`, in a box
+sized as the version-11 document-ID stamp (§4.7) with fill `1 0.88 0.88` and border
+`0.7 0.1 0.1` (the text grey `0.15`). The verifier redraws it and compares text, size and
+appearance bytes (`test_stamp_mismatch`, also when a page has none or two); its position is not
+checked. The reference writer places it like the document-ID stamp, clear of the page's drawing,
+its fields and its annotations, and in the top-left corner, 18 pt from the edges, when no spot is
+free.
+
+A document is a **test document** when its prepared envelope says `test`, when revision 0 draws a
+test stamp, or when a signature's identity comes from a test issuer (§9.1). The report then sets
+`test`, records `test_document`, and the document is never `valid`; `integrity_ok` still tells
+whether it is intact. Verifiers MUST say "Test document: not a legal signature" before anything
+else. A test stamp in a document not prepared as a test is also `unexpected_annotation`: the
+stamp only ever makes a document a test one, never the reverse.
+
+A verifier of version 14 or earlier refuses a version-15 document as made by a newer version
+(§13.2), so it never shows a test document as valid.
+
 ## 5. Identity binding
 
 ### 5.1 Keys and fingerprints
@@ -615,7 +638,7 @@ hashes and a UTC time ending in `Z`; a malformed record is reported.
 
 The first signature's key MUST be `created_by_pubkey`; the file MUST begin with `source_len`
 bytes whose SHA-256 is `source_digest`; the preparer's additions MUST be limited to the
-document-ID stamp and one signature field; the preparer's token MUST verify at `created_at` and
+document-ID stamp, one signature field and, in a test document, the test stamp on every page (§4.9); the preparer's token MUST verify at `created_at` and
 be bound (§5.2) to `created_by_pubkey` and `source_digest`; every slot MUST be `pending`, the
 log MUST hold one `prepared` entry and no records; a documents index MUST match the pages (§4.5).
 The prepared terms MUST follow the rules a conforming preparer enforces: a non-empty `title`; at
@@ -751,6 +774,7 @@ A trust store is a JSON object:
 | Member | Meaning |
 | --- | --- |
 | `issuers` | array of `{issuer, name, jwks_uri?, keys, audiences, requires_trusted_time?, kind?}`; `keys` are JWKs (RFC 7517) that MAY carry `not_before`, `not_after`, `distrusted_after` (RFC 3339) and the informational `first_seen`, `last_seen`; `audiences` are the applications (`aud`) accepted for the issuer, an empty list accepting none; `kind` is `email-code`, `account` or `organization` |
+| `test_issuers` | OPTIONAL array of the same shape: the **test issuers** (below); only `issuer` is read |
 | `tsa_anchors` | array of base64 DER certificates: the roots of trusted time-stamp authorities |
 | `tsa_distrusted` | OPTIONAL array of `{cert_sha256, distrusted_after, name?}`: a timestamp whose chain holds the certificate with that SHA-256 (hex of its DER) and whose `genTime` is at or after `distrusted_after` (RFC 3339) is **not trusted** (warning `tsa_distrusted`); earlier ones still are. A chain certificate matches when its DER, or its other valid encoding (an ECDSA signature `(r, s)` as `(r, n - s)`), has that SHA-256; a certificate whose outer `signatureAlgorithm` differs from `tbsCertificate.signature` is refused. Merging two stores keeps the earlier time |
 | `allow_insecure_dev_issuer` | MUST be `false` in any list used for real documents |
@@ -764,6 +788,14 @@ pinned for it. When the key has a window, or the issuer `requires_trusted_time`,
 `no-trusted-time`, which is not an integrity failure. A key's window comes from the trust store
 only; window members in an archived JWK MUST be ignored. Merging two stores never widens a
 window. The full rules are `docs/SECURITY_MODEL.md` §3.
+
+A **test issuer** is the identity provider a signing service uses for its test environment, with
+keys apart from its live ones. Test issuers are listed in `test_issuers`, never in `issuers`: an
+entry there trusts no identity, and a verifier that does not know the member ignores it, so it
+finds the issuer unknown and the document not valid. A signature whose identity token comes from
+a test issuer is a test signature, whether its identity is trusted or not: the document is a
+test document (§4.9), and the report also sets `test` on that signature. Merging two stores keeps
+every test issuer of either.
 
 ### 9.2 The signed trust list
 
@@ -919,6 +951,7 @@ experimental version may change in place and its corpus fixtures are then replac
 | 12 | `initials_rule` `signer-v1` and the records' `initials`: each signer chooses the letters of their initials stamps, and their own signature covers them (§4.6) |
 | 13 | attachment fields (`field_type` `attachment`): the signer's files are embedded in their revision and the field's value lists each one's name, type, size and SHA-256 (§4.4, §7.3) |
 | 14 | confirmed at opening: the `opening` terms and the records' `binding` (`opening-v1`, §5.4), the slot's `pin` and `confirm_at_signing` (§5.3), the record payload `v3` (§6.1) and the closed set of a signer's increment in both modes (§7.3) |
+| 15 | test documents: `test`, the test stamp on every page (§4.9) |
 
 ### 13.2 Unknown versions
 
@@ -952,7 +985,7 @@ Before this specification is final:
 Generated from `core/signpdf-core/src/messages.rs` (`CODES`); `tests/format_spec.rs` checks that
 every code there is listed here.
 
-### Findings that make a document invalid (75 codes)
+### Findings that make a document invalid (77 codes)
 
 | Code | English fallback |
 | --- | --- |
@@ -1033,6 +1066,8 @@ every code there is listed here.
 | `opening_intent_changed` | The signature does not match what the signer reviewed. |
 | `opening_increment_not_allowed` | A signature confirmed at opening changed more than the signer's own answers and signature. |
 | `opening_reused` | A confirmation at opening was used for more than one signature. |
+| `test_document` | Test document: not a legal signature. It was signed in a test environment. |
+| `test_stamp_mismatch` | A page has no test stamp, or one that is not the one the engine draws. |
 
 ### Warnings (11 codes)
 
