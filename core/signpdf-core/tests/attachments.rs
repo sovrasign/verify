@@ -65,7 +65,7 @@ fn has_code(report: &VerificationReport, code: &str) -> bool {
 fn a_prepared_envelope_is_of_the_current_version() {
     // Attachment fields came with version 13; this build prepares version 14.
     let env = read_envelope(&prepared()).unwrap();
-    assert_eq!(env.schema_version, signpdf_core::SCHEMA_VERSION);
+    assert_eq!(env.schema_version, signpdf_core::LIVE_SCHEMA_VERSION);
     const { assert!(signpdf_core::SCHEMA_VERSION >= 13) };
 }
 
@@ -167,7 +167,7 @@ fn a_file_named_like_the_envelope_is_only_a_file() {
     let signed = sign(&prepared, &k, &r).unwrap();
     assert_eq!(
         read_envelope(&signed).unwrap().schema_version,
-        signpdf_core::SCHEMA_VERSION
+        signpdf_core::LIVE_SCHEMA_VERSION
     );
     let report = verify(&signed, &trust()).unwrap();
     assert!(report.valid, "{:?}", report.messages);

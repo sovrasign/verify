@@ -114,7 +114,9 @@ pub fn render_named(report: &VerificationReport, product: &str) -> Vec<u8> {
     )));
     lines.push(Line::Blank);
 
-    let verdict = if report.valid {
+    let verdict = if report.test {
+        "TEST DOCUMENT - not a legal signature: made in a signing service's test environment"
+    } else if report.valid {
         "VALID - intact, and every identity is anchored in the verifier's trust store"
     } else if report.trusted_time_pending {
         "NOT YET VERIFIED - intact, but some identities count only once a trusted timestamp \
@@ -242,15 +244,21 @@ pub fn render_named(report: &VerificationReport, product: &str) -> Vec<u8> {
         if !filled.is_empty() {
             lines.push(Line::Heading("Field values".into()));
             for f in filled {
+                // A field by its name when the preparer gave it one (envelope schema 16), as the
+                // smart-field lines below call it; else by its id, as before.
                 lines.push(Line::Text(format!(
                     "{} ({:?}, signer {}): {}",
-                    f.id,
+                    f.name.as_deref().unwrap_or(&f.id),
                     f.field_type,
                     f.assigned_signer,
                     f.value.as_deref().unwrap_or("")
                 )));
             }
             lines.push(Line::Blank);
+        }
+
+        if let Some(form) = &report.form {
+            push_form(&mut lines, env, form);
         }
 
         lines.push(Line::Heading("Audit trail".into()));
@@ -293,6 +301,62 @@ pub fn render_named(report: &VerificationReport, product: &str) -> Vec<u8> {
 }
 
 /// A time-stamp authority's name, or `?`.
+/// The smart-field lines (envelope schema 16): the values the sender filled in, and the fields
+/// the answers hid, grouped by the rule that hid them.
+fn push_form(lines: &mut Vec<Line>, env: &crate::model::Envelope, form: &crate::form::FormSummary) {
+    let signer = |id: &str| {
+        env.signers
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| id.to_string())
+    };
+    if !form.prefilled.is_empty() {
+        lines.push(Line::Heading(
+            "Filled in by the sender before sending".into(),
+        ));
+        for p in &form.prefilled {
+            let who = signer(&p.signer);
+            let what = if !p.signer_can_change {
+                format!("{who} could not change it")
+            } else if p.changed {
+                format!("{who} changed it to {}", p.value)
+            } else {
+                format!("{who} could change it and kept it")
+            };
+            lines.push(Line::Text(format!(
+                "{}: {} ({what})",
+                p.name, p.sender_value
+            )));
+        }
+        lines.push(Line::Blank);
+    }
+    if !form.hidden.is_empty() {
+        lines.push(Line::Heading(
+            "Fields not shown, because of the answers".into(),
+        ));
+        let mut rules: Vec<(&str, Vec<&str>)> = Vec::new();
+        for h in &form.hidden {
+            match rules.iter_mut().find(|(rule, _)| *rule == h.rule) {
+                Some((_, names)) => names.push(&h.name),
+                None => rules.push((&h.rule, vec![&h.name])),
+            }
+        }
+        for (rule, names) in rules {
+            let empty = match names.len() {
+                1 => "it is empty".to_string(),
+                2 => "both are empty".to_string(),
+                n => format!("all {n} are empty"),
+            };
+            lines.push(Line::Text(format!(
+                "{}: shown only when {rule}. The answers did not meet this rule; {empty}.",
+                names.join(", ")
+            )));
+        }
+        lines.push(Line::Blank);
+    }
+}
+
 fn tsa_label(name: &str) -> &str {
     if name.is_empty() {
         "?"

@@ -160,6 +160,7 @@ fn two_signer_request(pdf: &[u8]) -> (KeyPair, PrepareRequest) {
     );
     let req = PrepareRequest {
         opening: None,
+        test: false,
         title: "Real-world NDA".to_string(),
         signers: vec![
             SignerSpec {
@@ -203,6 +204,9 @@ fn two_signer_request(pdf: &[u8]) -> (KeyPair, PrepareRequest) {
                 length: None,
                 check_message: None,
                 formula: None,
+                name: None,
+                condition: None,
+                prefill: None,
             },
             Field {
                 id: "f2".into(),
@@ -227,6 +231,9 @@ fn two_signer_request(pdf: &[u8]) -> (KeyPair, PrepareRequest) {
                 length: None,
                 check_message: None,
                 formula: None,
+                name: None,
+                condition: None,
+                prefill: None,
             },
         ],
         policy: Policy {

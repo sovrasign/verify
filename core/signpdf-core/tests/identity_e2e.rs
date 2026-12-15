@@ -121,6 +121,7 @@ fn a_token_issued_to_another_application_does_not_prepare_as_its_user() {
     }));
     let request = PrepareRequest {
         opening: None,
+        test: false,
         title: "Offer".into(),
         signers: vec![spec("s1", "Bob", "bob@example.com", 1)],
         fields: vec![],
@@ -170,6 +171,7 @@ fn a_preparer_acting_through_an_app_is_reported_with_the_app() {
         }
         let request = PrepareRequest {
             opening: None,
+            test: false,
             title: "Offer".into(),
             signers: vec![spec("s1", "Bob", "bob@example.com", 1)],
             fields: vec![],
@@ -301,6 +303,7 @@ fn an_unverified_email_can_neither_prepare_nor_sign() {
         }
         let request = PrepareRequest {
             opening: None,
+            test: false,
             title: "Offer".into(),
             signers: vec![open_slot()],
             fields: vec![],

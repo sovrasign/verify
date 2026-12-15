@@ -11,8 +11,9 @@
 //
 // "Check it yourself": a page of this site that holds a signed PDF (the signer's
 // Done card, the completed copy, the sender's envelope page) opens /verify/#check=<id> and hands
-// the bytes over a BroadcastChannel, which only pages of the same origin can join. Nothing is
-// uploaded; the file goes from one tab of this browser to another.
+// the bytes over a BroadcastChannel named after that id (`sovrasign-verify:<id>`, 128 random bits),
+// which only pages of the same origin that know the id can join. Nothing is uploaded; the file goes
+// from one tab of this browser to another, once.
 //
 // Ten languages: the words come from l10n/verify_<lang>.arb (i18n.js), the page's own
 // text from its data-l10n attributes; the visitor picks the language in the header.
@@ -23,6 +24,7 @@ import {
   documentTimeLine,
   errorVerdict,
   factsView,
+  formChecksView,
   isDevTrust,
   providerName,
   revisionCard,
@@ -88,7 +90,7 @@ async function loadModule() {
 async function fetchModule() {
   for (let attempt = 0; ; attempt++) {
     try {
-      const resp = await fetch("signpdf_wasm.wasm", { ...integrityFor("signpdf_wasm.wasm"), cache: attempt ? "reload" : "default" });
+      const resp = await fetch("signpdf_wasm.wasm", { ...integrityFor("signpdf_wasm.wasm"), credentials: "omit", cache: attempt ? "reload" : "default" });
       if (!resp.ok) throw new Error(`the verifier module did not load (HTTP ${resp.status})`);
       return await resp.arrayBuffer();
     } catch (e) {
@@ -486,6 +488,19 @@ function renderFacts(report) {
   }
 }
 
+/** The smart-field checks of a valid document (SF8 B): green lines under the facts. */
+function renderFormChecks(report) {
+  const ul = $("form-checks");
+  ul.replaceChildren();
+  for (const c of formChecksView(report)) {
+    const li = el("li", undefined, "form-check");
+    const text = el("span");
+    text.append(el("strong", c.lead), document.createTextNode(` ${c.line}`));
+    li.append(mark("ok"), text);
+    ul.append(li);
+  }
+}
+
 /**
  * One row of the signers table: the name (when the address under it is verified) and the address,
  * what they did, how they authenticated, the result. A warning is never hidden: it shows in the row.
@@ -580,7 +595,7 @@ function renderProblems(report) {
 
 /** Clears what one file showed, before the next result is laid out. */
 function clearResult() {
-  for (const id of ["facts", "summary", "revisions", "timestamps", "problems", "audit", "tech", "tech-documents", "tech-signatures"]) $(id).replaceChildren();
+  for (const id of ["facts", "form-checks", "summary", "revisions", "timestamps", "problems", "audit", "tech", "tech-documents", "tech-signatures"]) $(id).replaceChildren();
   $("signers-card").hidden = true;
   $("activity").hidden = true;
   $("tech-report").hidden = true;
@@ -597,9 +612,11 @@ function renderReport(report) {
   const env = report.envelope || {};
   $("doc-title").textContent = env.title || currentName || t("doc_untitled");
   renderFacts(report);
+  renderFormChecks(report);
   // The preparer's link back to the service that sent it (never part of the verdict).
-  if (report.service_link) {
-    const link = new URL(report.service_link);
+  // It comes from the PDF: a web address only (no javascript: or data:, which the CSP blocks too).
+  const link = URL.canParse?.(report.service_link || "") ? new URL(report.service_link) : null;
+  if (link && (link.protocol === "https:" || link.protocol === "http:")) {
     const open = el("p", `${t("open_in_service")} `, "muted");
     const a = el("a", link.host);
     a.href = link.href;
@@ -746,11 +763,12 @@ function receiveHandOff() {
   if (!id) return;
   history.replaceState(null, "", location.pathname + location.search);
   const note = $("handoff");
-  if (!/^[A-Za-z0-9-]{8,64}$/.test(id) || typeof BroadcastChannel !== "function") return;
+  // 128 random bits at least (32 hex digits): the id names the channel, so it must not be guessed.
+  if (!/^[A-Za-z0-9-]{32,64}$/.test(id) || typeof BroadcastChannel !== "function") return;
   note.hidden = false;
   handOffNote = () => t("handoff_getting");
   note.textContent = handOffNote();
-  const channel = new BroadcastChannel(CHANNEL);
+  const channel = new BroadcastChannel(`${CHANNEL}:${id}`);
   let got = false;
   let asks = 0;
   const ask = () => {

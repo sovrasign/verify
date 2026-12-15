@@ -406,6 +406,120 @@ fn compute_formulas(fields: &[u8], values: &[u8]) -> Result<Vec<u8>, (i32, Strin
     Ok(result.to_string().into_bytes())
 }
 
+/// Which fields are hidden while a signer fills in a form with smart fields (envelope schema 16),
+/// by the rules signing and the verifier apply, so a page shows exactly the fields that will be
+/// sealed. `fields`: the envelope's fields as JSON (earlier signers' values in them); `values`:
+/// the signer's current entries by field id as JSON (`{"<id>": "<value>"}`), or empty. A locked
+/// prefilled field counts with the sender's value; an editable one with it until the signer
+/// enters another. Formula fields are computed with hidden fields empty.
+///
+/// Result (status `0`), JSON: `{"ok": true, "hidden": ["<id>", ...], "values": {"<id>":
+/// "1250.00"}, "display": {"<id>": "EUR 1 250,00"}}` (the shown formula fields, stored and drawn),
+/// or `{"ok": false, "field": "<id>", "error_code": "division_by_zero"}` as for
+/// [`signpdf_compute_formulas`]. Status [`ERR_DECODE`] for JSON or UTF-8 that cannot be read.
+///
+/// # Safety
+/// Pointer/length pairs must describe readable memory.
+#[no_mangle]
+pub unsafe extern "C" fn signpdf_field_visibility(
+    fields_ptr: *const u8,
+    fields_len: usize,
+    values_ptr: *const u8,
+    values_len: usize,
+) -> i32 {
+    let fields = bytes(fields_ptr, fields_len);
+    let values = bytes(values_ptr, values_len);
+    finish(field_visibility(fields, values))
+}
+
+/// The work of [`signpdf_field_visibility`].
+fn field_visibility(fields: &[u8], values: &[u8]) -> Result<Vec<u8>, (i32, String)> {
+    let fields: Vec<signpdf_core::Field> =
+        serde_json::from_slice(fields).map_err(|e| (ERR_DECODE, format!("invalid fields: {e}")))?;
+    let given: std::collections::BTreeMap<String, String> = if values.is_empty() {
+        Default::default()
+    } else {
+        serde_json::from_slice(values).map_err(|e| (ERR_DECODE, format!("invalid values: {e}")))?
+    };
+    let result = match signpdf_core::field_visibility(&fields, &given) {
+        Ok(v) => {
+            let mut values = serde_json::Map::new();
+            let mut display = serde_json::Map::new();
+            for f in fields.iter().filter(|f| {
+                f.field_type == signpdf_core::FieldType::Formula && !v.hidden.contains(&f.id)
+            }) {
+                let Some(value) = v.formulas.get(&f.id).or(f.value.as_ref()) else {
+                    continue;
+                };
+                let drawn = f.number_format.clone().unwrap_or_default().display(value);
+                values.insert(f.id.clone(), serde_json::json!(value));
+                display.insert(f.id.clone(), serde_json::json!(drawn));
+            }
+            serde_json::json!({"ok": true, "hidden": v.hidden, "values": values, "display": display})
+        }
+        Err(e) => serde_json::json!({"ok": false, "field": e.field, "error_code": e.code}),
+    };
+    Ok(result.to_string().into_bytes())
+}
+
+/// Check a form's smart fields as an editor builds it, with the rules `prepare` applies (names,
+/// conditions, prefilled values; envelope schema 16). Input JSON: `{"fields": [...], "signers":
+/// [{"id": "s1", "order": 1}, ...], "signing_order": "sequential" | "parallel"}`.
+///
+/// Result (status `0`), JSON: `{"ok": true}` or `{"ok": false, "field": "<id>", "error_code":
+/// "condition_later_recipient", "message": "..."}` with the first field that breaks a rule, the
+/// stable code (catalogued in [`signpdf_message_codes`]) and an English sentence. Status
+/// [`ERR_DECODE`] for JSON or UTF-8 that cannot be read.
+///
+/// # Safety
+/// The pointer/length pair must describe readable memory.
+#[no_mangle]
+pub unsafe extern "C" fn signpdf_check_fields(ptr: *const u8, len: usize) -> i32 {
+    finish(check_fields(bytes(ptr, len)))
+}
+
+/// The work of [`signpdf_check_fields`].
+fn check_fields(input: &[u8]) -> Result<Vec<u8>, (i32, String)> {
+    let bad = |what: &str| (ERR_DECODE, format!("invalid input: {what}"));
+    let input: serde_json::Value =
+        serde_json::from_slice(input).map_err(|e| bad(&e.to_string()))?;
+    let fields: Vec<signpdf_core::Field> =
+        serde_json::from_value(input.get("fields").cloned().unwrap_or_default())
+            .map_err(|e| bad(&format!("fields: {e}")))?;
+    let mut signers: Vec<(String, u32)> = Vec::new();
+    for s in input
+        .get("signers")
+        .and_then(|s| s.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let id = s
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| bad("a signer has no id"))?;
+        let order = s
+            .get("order")
+            .and_then(|v| v.as_u64())
+            .and_then(|o| u32::try_from(o).ok())
+            .ok_or_else(|| bad("a signer has no order"))?;
+        signers.push((id.to_string(), order));
+    }
+    let signing_order: signpdf_core::SigningOrder = serde_json::from_value(
+        input
+            .get("signing_order")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!("sequential")),
+    )
+    .map_err(|e| bad(&format!("signing_order: {e}")))?;
+    let result = match signpdf_core::check_smart_fields(&fields, &signers, signing_order) {
+        Ok(()) => serde_json::json!({"ok": true}),
+        Err(e) => serde_json::json!({
+            "ok": false, "field": e.field, "error_code": e.code, "message": e.to_string(),
+        }),
+    };
+    Ok(result.to_string().into_bytes())
+}
+
 /// The well-known trust store as JSON (issuers + bundled TSA anchor, no pinned keys).
 #[no_mangle]
 pub extern "C" fn signpdf_well_known_trust() -> i32 {
@@ -579,6 +693,56 @@ mod tests {
 
     fn result() -> Vec<u8> {
         unsafe { std::slice::from_raw_parts(signpdf_result_ptr(), signpdf_result_len()).to_vec() }
+    }
+
+    #[test]
+    fn smart_fields_visibility_and_checks() {
+        let fields = br#"[
+            {"id":"pets","field_type":"checkbox","page":0,"rect":{"x":0,"y":0,"w":10,"h":10},"assigned_signer":"s1","required":false,"label":"Pets","name":"I have pets"},
+            {"id":"fee","field_type":"number","page":0,"rect":{"x":0,"y":20,"w":90,"h":20},"assigned_signer":"s1","required":false,"number_format":{"decimals":2},"condition":{"match":"all","tests":[{"field":"pets","test":"is_ticked"}]}},
+            {"id":"total","field_type":"formula","page":0,"rect":{"x":0,"y":50,"w":90,"h":20},"assigned_signer":"s1","required":false,"number_format":{"decimals":2},"formula":{"expr":"{fee} + 100"}}
+        ]"#;
+        let run = |values: &[u8]| -> serde_json::Value {
+            let code = unsafe {
+                signpdf_field_visibility(
+                    fields.as_ptr(),
+                    fields.len(),
+                    values.as_ptr(),
+                    values.len(),
+                )
+            };
+            assert_eq!(code, OK, "{}", String::from_utf8_lossy(&result()));
+            serde_json::from_slice(&result()).unwrap()
+        };
+        let shown = run(br#"{"pets":"true","fee":"20"}"#);
+        assert_eq!(shown["hidden"], serde_json::json!([]), "{shown}");
+        assert_eq!(shown["values"]["total"], "120.00");
+        let hidden = run(br#"{"pets":"false","fee":"20"}"#);
+        assert_eq!(hidden["hidden"], serde_json::json!(["fee"]), "{hidden}");
+        assert_eq!(hidden["values"]["total"], "100.00");
+
+        let check = |input: String| -> serde_json::Value {
+            let code = unsafe { signpdf_check_fields(input.as_ptr(), input.len()) };
+            assert_eq!(code, OK, "{}", String::from_utf8_lossy(&result()));
+            serde_json::from_slice(&result()).unwrap()
+        };
+        let fields = std::str::from_utf8(fields).unwrap();
+        let ok = check(format!(
+            r#"{{"fields":{fields},"signers":[{{"id":"s1","order":1}}],"signing_order":"sequential"}}"#
+        ));
+        assert_eq!(ok["ok"], true, "{ok}");
+        let bad = fields.replace(
+            r#""field":"pets","test":"is_ticked""#,
+            r#""field":"pets","test":"is","value":"x""#,
+        );
+        let refused = check(format!(
+            r#"{{"fields":{bad},"signers":[{{"id":"s1","order":1}}]}}"#
+        ));
+        assert_eq!(refused["ok"], false);
+        assert_eq!(refused["field"], "fee");
+        assert_eq!(refused["error_code"], "condition_test");
+        let code = unsafe { signpdf_check_fields(b"{".as_ptr(), 1) };
+        assert_eq!(code, ERR_DECODE);
     }
 
     #[test]

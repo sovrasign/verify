@@ -164,6 +164,10 @@ catalogue! {
         "A field holds a value its rules do not allow.");
     FORMULA_MISMATCH = ("formula_mismatch", Error,
         "A formula field does not hold what its formula computes.");
+    CONDITION_HIDDEN_FILLED = ("condition_hidden_filled", Error,
+        "A field has a value, but its rule hides it.");
+    PREFILL_CHANGED = ("prefill_changed", Error,
+        "A value the sender filled in and locked was changed.");
     ATTACHMENT_MISMATCH = ("attachment_mismatch", Error,
         "A file a signer attached is missing or was changed.");
     UNEXPECTED_ATTACHMENT = ("unexpected_attachment", Error,
@@ -266,6 +270,10 @@ catalogue! {
         "A signature confirmed at opening changed more than the signer's own answers and signature.");
     OPENING_REUSED = ("opening_reused", Error,
         "A confirmation at opening was used for more than one signature.");
+    TEST_DOCUMENT = ("test_document", Error,
+        "Test document: not a legal signature. It was signed in a test environment.");
+    TEST_STAMP_MISMATCH = ("test_stamp_mismatch", Error,
+        "A page has no test stamp, or one that is not the one the engine draws.");
 
     // ---- Verification: warnings ---------------------------------------------------------------
     ALGORITHM_ACCEPTED_BY_TIMESTAMP = ("algorithm_accepted_by_timestamp", Warning,
@@ -356,6 +364,27 @@ catalogue! {
         "The formula reads a field that a later signer fills.");
     FORMULA_MAP = ("formula_map", Refusal,
         "An option the formula reads has no number.");
+    // Smart fields (envelope schema 16), refused when the document is prepared or signed.
+    FIELD_NAME = ("field_name", Refusal,
+        "A field name is empty, too long, contains { or }, or another field already uses it.");
+    CONDITION_UNKNOWN_FIELD = ("condition_unknown_field", Refusal,
+        "A rule reads a field that does not exist.");
+    CONDITION_LATER_RECIPIENT = ("condition_later_recipient", Refusal,
+        "A rule reads a field that a later signer fills in.");
+    CONDITION_LOOP = ("condition_loop", Refusal,
+        "Rules and formulas read each other in a loop.");
+    CONDITION_NOT_ALLOWED = ("condition_not_allowed", Refusal,
+        "This field cannot be hidden by a rule.");
+    CONDITION_TEST = ("condition_test", Refusal,
+        "A rule checks a field in a way that does not fit that field.");
+    PREFILL_NOT_ALLOWED = ("prefill_not_allowed", Refusal,
+        "This field cannot be filled in by the sender.");
+    PREFILL_VALUE = ("prefill_value", Refusal,
+        "The value the sender filled in does not fit the field.");
+    CONDITION_HIDDEN_VALUE = ("condition_hidden_value", Refusal,
+        "An answer was given for a field that its rule hides.");
+    PREFILL_LOCKED = ("prefill_locked", Refusal,
+        "A value the sender filled in cannot be changed.");
 }
 
 /// The code for an identity that is not trusted, by its trust result

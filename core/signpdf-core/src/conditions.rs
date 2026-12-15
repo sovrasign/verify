@@ -41,6 +41,8 @@ pub enum Condition {
     All(Vec<Condition>),
     /// At least one condition holds.
     Any(Vec<Condition>),
+    /// The condition does not hold (envelope schema 16: "is not ticked", "is not").
+    Not(Box<Condition>),
 }
 
 impl Condition {
@@ -86,6 +88,7 @@ impl Condition {
             Condition::Any(conditions) => conditions
                 .iter()
                 .any(|condition| condition.evaluate_lookup(value_of)),
+            Condition::Not(condition) => !condition.evaluate_lookup(value_of),
         }
     }
 
@@ -109,6 +112,10 @@ impl Condition {
                 for condition in conditions {
                     condition.collect_fields(fields, seen);
                 }
+                None
+            }
+            Condition::Not(condition) => {
+                condition.collect_fields(fields, seen);
                 None
             }
         };
