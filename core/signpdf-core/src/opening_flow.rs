@@ -489,6 +489,7 @@ fn rebuild(
         utc_offset_minutes: rec.utc_offset.as_deref().and_then(dates::parse_utc_offset),
         esign_consent: entry.esign_consent.clone(),
         initials: rec.initials.clone(),
+        attestations: rec.attestations.clone(),
         ..Default::default()
     };
     match &rec.drawing {
@@ -669,9 +670,12 @@ pub(super) fn opening_signer(
     .map_err(refuse)?;
     // The level the slot asks for, as a verifier without a trust store computes it.
     let slot = env.signer(&signer_id).expect("checked above");
-    assess(&TrustStore::empty(), &checked.token.identity)
-        .meets(&slot.identity_policy)
-        .map_err(|why| refuse(OpeningFail(m::OPENING_RECIPIENT, why)))?;
+    super::signing_assessment(
+        &checked.token.identity,
+        &request.attestations,
+        &slot.identity_policy,
+    )
+    .map_err(|why| refuse(OpeningFail(m::OPENING_RECIPIENT, why)))?;
     Ok(SignerProof {
         identity: checked.token.identity,
         signer_id,

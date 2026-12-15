@@ -83,7 +83,9 @@ for name in $names; do
   "$cli" verify --input "$out/$name.pdf" --json --insecure-dev-trust >"$out/$name.report.json" || true
 done
 
-# trust.json: pin every test-issuer key the fixtures embed, for the audiences they used.
+# trust.json: pin every test-issuer key the fixtures embed, for the audiences they used; an
+# issuer whose records carry phone attestations (schema v17) is also trusted to attest phone codes
+# (`attests`).
 # tsa.der: the demo's test TSA (demos from October 2026 timestamp the last signature), or from
 # 2026-10-27 the root CA that issued it, pinned as a timestamp anchor so the timestamps verify as
 # trusted.
@@ -107,6 +109,10 @@ for report in sorted(out.glob("*.report.json")):
     pin(env["created_by_issuer"], env["created_by_idp_jwk"], env["created_by_audience"])
     for r in env["signatures"]:
         pin(r["idp_issuer"], r["idp_jwk"], r["idp_audience"])
+        if r.get("attestations"):
+            attests = issuers[r["idp_issuer"]].setdefault("attests", [])
+            if "phone" not in attests:
+                attests.append("phone")
 anchors = [base64.b64encode(pathlib.Path(tsa_der).read_bytes()).decode()] if tsa_der else []
 store = {"issuers": list(issuers.values()), "tsa_anchors": anchors, "allow_insecure_dev_issuer": False}
 (out / "trust.json").write_text(json.dumps(store, indent=2) + "\n", encoding="utf-8")

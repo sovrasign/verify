@@ -435,6 +435,13 @@ pub struct SignatureRecord {
     /// challenge ([`crate::opening`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binding: Option<crate::opening::IdentityBinding>,
+    /// From envelope schema version 17: attestations the signer's host obtained for this
+    /// signature, each a compact JWS (today only phone attestations, [`crate::phone`]): the
+    /// signer entered a code sent to the slot's phone number. Each carries the `nonce` of the
+    /// record's ID token, so it cannot be moved to another signature. Absent when empty, and
+    /// always before version 17.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attestations: Vec<String>,
 }
 
 /// Actions recorded in the append-only audit log.

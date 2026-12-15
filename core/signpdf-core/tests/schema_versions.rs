@@ -288,7 +288,9 @@ fn the_newest_version_has_assurance_levels_in_the_corpus() {
     // Assurance levels (docs/SECURITY_MODEL.md §5): the demo's NDA has an L1 slot that an account
     // sign-in fills (L2) and a slot asking for an organization identity (`min_level` L3,
     // `required_methods` [organization], `required_domain`) that a Google Workspace-style
-    // account fills (L3). A change to how either is written or computed must break a fixture.
+    // account fills (L3). From v17 that slot also requires a code texted to Bob's phone, which
+    // his record's phone attestation shows. A change to how any is written or computed must
+    // break a fixture.
     let mut seen = std::collections::BTreeSet::new();
     for set in fixture_sets()
         .into_iter()
@@ -308,21 +310,38 @@ fn the_newest_version_has_assurance_levels_in_the_corpus() {
                         seen.insert("an L1 slot filled by an account (L2)");
                     }
                     (Level::L3, Some(Level::L3))
-                        if slot.identity_policy.required_methods == [Method::Organization]
+                        if slot
+                            .identity_policy
+                            .required_methods
+                            .contains(&Method::Organization)
                             && s.basis[0].organization.is_some() =>
                     {
                         seen.insert("an L3 slot filled by an organization identity");
                     }
                     _ => {}
                 }
+                if slot
+                    .identity_policy
+                    .required_methods
+                    .contains(&Method::Phone)
+                    && s.basis.iter().any(|b| {
+                        b.method == Method::Phone && b.phone_hint == slot.identity_policy.phone_hint
+                    })
+                {
+                    seen.insert("a phone slot met by a phone attestation");
+                }
             }
         }
     }
     assert_eq!(
         seen.len(),
-        2,
+        if SCHEMA_VERSION >= schema::PHONE_FROM {
+            3
+        } else {
+            2
+        },
         "the v{SCHEMA_VERSION} corpus has only {seen:?}: add a fixture set from a commit whose \
-         demo has an organization slot (scripts/make-schema-corpus.sh)"
+         demo has an organization slot and a phone slot (scripts/make-schema-corpus.sh)"
     );
 }
 
@@ -960,7 +979,8 @@ fn sample_value(format: &signpdf_core::ValueFormat) -> String {
 }
 
 /// A sign request for Bob on `pdf`: from an organization account of example.com when his slot
-/// asks for an organization identity (the v4 demo's), else from a personal one.
+/// asks for an organization identity (the v4 demo's), else from a personal one; with a phone
+/// attestation for the slot's number when it requires a phone code (the v17 demo's).
 fn bob_request(pdf: &[u8]) -> (KeyPair, signpdf_core::SignRequest) {
     let env = read_envelope(pdf).unwrap();
     let slot = env
@@ -981,6 +1001,22 @@ fn bob_request(pdf: &[u8]) -> (KeyPair, signpdf_core::SignRequest) {
                 &signpdf_core::crypto::sha256_hex(pdf),
             ),
         }));
+    }
+    let policy = &slot.identity_policy;
+    if policy.required_methods.contains(&Method::Phone) {
+        let now = now_unix();
+        req.attestations = vec![signpdf_core::oidc::testing::shared_es256().mint_typed(
+            signpdf_core::phone::PHONE_ATTESTATION_TYP,
+            serde_json::json!({
+                "iss": ISSUER, "aud": AUDIENCE, "iat": now, "exp": now + 600,
+                "nonce": signpdf_core::compute_nonce(
+                    &key.public_sec1(),
+                    &signpdf_core::crypto::sha256_hex(pdf),
+                ),
+                "jti": "corpus-finish", "channel": "sms",
+                "phone_commitment": policy.phone_commitment, "phone_hint": policy.phone_hint,
+            }),
+        )];
     }
     (key, req)
 }

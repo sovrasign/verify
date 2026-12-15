@@ -114,6 +114,7 @@ pub fn decode_envelope(bytes: &[u8]) -> Result<Envelope> {
             refuse_record_initials(&env)?;
             refuse_attachment_fields(&env)?;
             refuse_smart_fields(&env)?;
+            refuse_phone_terms(&env)?;
             Ok(env)
         }),
     }
@@ -136,6 +137,7 @@ fn decode_supported(version: u64, bytes: &[u8]) -> Result<Envelope> {
         14 => v14::decode(bytes),
         15 => v15::decode(bytes),
         16 => v16::decode(bytes),
+        17 => v17::decode(bytes),
         // `support` and this table must list the same versions.
         v => Err(SignPdfError::Workflow(format!(
             "internal error: no decoder for supported envelope schema version {v}"
@@ -191,6 +193,13 @@ pub fn encode_envelope(env: &Envelope) -> Result<Vec<u8>> {
             env.schema_version
         )));
     }
+    if env.schema_version < PHONE_FROM && holds_phone_terms(env) {
+        return Err(SignPdfError::Workflow(format!(
+            "a version-{} envelope cannot hold a slot's phone commitment or hint, or a record's \
+             attestations",
+            env.schema_version
+        )));
+    }
     match env.schema_version {
         3 => v3::encode(env),
         4 => v4::encode(env),
@@ -206,6 +215,7 @@ pub fn encode_envelope(env: &Envelope) -> Result<Vec<u8>> {
         14 => v14::encode(env),
         15 => v15::encode(env),
         16 => v16::encode(env),
+        17 => v17::encode(env),
         v if support(u64::from(v)) == VersionSupport::Newer => {
             Err(newer_version_error(u64::from(v)))
         }
@@ -594,6 +604,47 @@ mod v16 {
 
 /// The first version with smart fields (a field's `name`, `condition` and `prefill`).
 pub const SMART_FIELDS_FROM: u32 = 16;
+
+/// Version 17: version 16 plus phone codes ([`crate::phone`]): a slot policy's
+/// `phone_commitment` and `phone_hint`, and a signature record's `attestations`. Nothing else
+/// changes.
+mod v17 {
+    use super::*;
+
+    pub(super) fn decode(bytes: &[u8]) -> Result<Envelope> {
+        let value = levels_json(bytes, 17)?;
+        decode_with_initials_rule(value, 17)
+    }
+
+    pub(super) fn encode(env: &Envelope) -> Result<Vec<u8>> {
+        encode_with_initials_rule(env, 17)
+    }
+}
+
+/// The first version with phone codes (a slot's `phone_commitment` and `phone_hint`, a record's
+/// `attestations`).
+pub const PHONE_FROM: u32 = 17;
+
+/// Whether `env` holds a member of version 17's phone codes.
+fn holds_phone_terms(env: &Envelope) -> bool {
+    env.signers.iter().any(|s| {
+        s.identity_policy.phone_commitment.is_some() || s.identity_policy.phone_hint.is_some()
+    }) || env.signatures.iter().any(|r| !r.attestations.is_empty())
+}
+
+/// Versions before 17 have no phone codes: a document whose slot names a phone commitment or
+/// hint, or whose record carries attestations, is not of its version.
+fn refuse_phone_terms(env: &Envelope) -> Result<()> {
+    if env.schema_version < PHONE_FROM && holds_phone_terms(env) {
+        return Err(invalid(
+            env.schema_version,
+            "a slot has a 'phone_commitment' or 'phone_hint', or a record 'attestations', which \
+             only version 17 and later have"
+                .into(),
+        ));
+    }
+    Ok(())
+}
 
 /// Versions before 16 have no smart fields: a document whose fields claim a name, a condition or
 /// a prefilled value is not of its version.
@@ -1420,6 +1471,55 @@ mod tests {
             }
             let err = decode_envelope(&serde_json::to_vec(&json).unwrap()).unwrap_err();
             assert!(err.to_string().contains("attachment field"), "v{v}: {err}");
+        }
+    }
+
+    #[test]
+    fn only_version_17_holds_phone_codes() {
+        let mut env = blank(17);
+        let mut signer: crate::model::Signer = serde_json::from_value(serde_json::json!({
+            "id": "s1", "name": "Signer", "handle": "s@example.com", "role": "", "order": 1,
+            "status": "pending",
+        }))
+        .unwrap();
+        signer.identity_policy.required_methods = vec![crate::oidc::Method::Phone];
+        signer.identity_policy.phone_commitment =
+            Some(crate::phone::commitment_of(b"salt", "+15095550142"));
+        signer.identity_policy.phone_hint = Some("42".into());
+        env.signers.push(signer);
+        let record: crate::model::SignatureRecord = serde_json::from_value(serde_json::json!({
+            "signer_id": "s1", "fingerprint": "", "public_key": "", "algorithm": "",
+            "signed_at": "", "doc_digest": "", "signed_prefix_len": 0, "signature": "",
+            "revision": 0, "attestations": ["a.b.c"],
+        }))
+        .unwrap();
+        env.signatures.push(record);
+        let bytes = encode_envelope(&env).unwrap();
+        assert_eq!(decode_envelope(&bytes).unwrap(), env);
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["signers"][0]["identity_policy"]["phone_hint"], "42");
+        assert_eq!(json["signatures"][0]["attestations"][0], "a.b.c");
+        // An older version holds neither the slot's terms nor the record's attestations.
+        for v in [12, 14, 16] {
+            for (slot, record) in [(true, false), (false, true)] {
+                let mut old = blank(v);
+                let mut j = serde_json::from_slice::<serde_json::Value>(
+                    &encode_envelope(&blank(v)).unwrap(),
+                )
+                .unwrap();
+                if slot {
+                    old.signers = env.signers.clone();
+                    j["signers"] = json["signers"].clone();
+                }
+                if record {
+                    old.signatures = env.signatures.clone();
+                    j["signatures"] = json["signatures"].clone();
+                }
+                let err = encode_envelope(&old).unwrap_err().to_string();
+                assert!(err.contains("phone"), "v{v}: {err}");
+                let err = decode_envelope(j.to_string().as_bytes()).unwrap_err();
+                assert!(err.to_string().contains("version 17"), "v{v}: {err}");
+            }
         }
     }
 

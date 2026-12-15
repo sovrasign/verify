@@ -14,6 +14,21 @@ While a version is being prepared its heading says `unreleased`; tagging it give
 
 ## [0.3.0] - unreleased
 
+- Phone codes (Run 72). Envelope schema version 17 adds a slot policy's `phone_commitment`
+  (base64url SHA-256 of a salt the signing service keeps and the E.164 number, 32 bytes) and
+  `phone_hint` (the last two digits), and a signature record's `attestations`: compact ES256 JWS
+  (`typ` `signpdf-phone+jwt`) from the signing service's identity provider, saying the signer
+  entered a code sent by text message to that number, bound to the signature by the ID token's
+  `nonce`. `Method::Phone` is now checked by this build: `prepare` accepts a slot that requires
+  `phone` with both members (and refuses them on any other slot) and writes version 17 only for
+  such a document; `sign` embeds `SignRequest::attestations` and refuses one with another nonce.
+  The verifier counts an attestation only from an issuer its trust store lists with the new
+  `attests: ["phone"]`, signed by a key pinned for it, for a trusted audience, inside the
+  token's and the signature's time window, for the slot's commitment and hint; it then adds the
+  basis `phone` ("phone ending 42 confirmed by text message, attested by ...", L3 with an L1 or
+  L2 sign-in). An invalid one adds nothing and is the new warning `phone_attestation_invalid`.
+  Documents of versions 3 to 16 verify unchanged. Spec revision 17.0,
+  `docs/SECURITY_MODEL.md` §5.
 - Smart fields (Run 71). Envelope schema version 16 adds three prepared members to a field:
   `name` (how people call it), `condition` (the field shows only when tests on the answers of
   its own or earlier signers hold: ticked, is, is one of, filled in, more than ...; `all` or

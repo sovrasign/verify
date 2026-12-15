@@ -54,7 +54,7 @@ use crate::pades::{
 use crate::schema;
 use crate::trust::{IdentityCheck, IdentityTrust, SigningTimeEvidence, TrustStore};
 use crate::util::{now_rfc3339, now_unix, rfc3339_from_unix, try_now_unix, unix_from_rfc3339};
-use crate::{LIVE_SCHEMA_VERSION, SCHEMA_VERSION, TEST_SCHEMA_VERSION};
+use crate::{LIVE_SCHEMA_VERSION, TEST_SCHEMA_VERSION};
 
 /// File name of the embedded workflow envelope inside the PDF.
 pub const ENVELOPE_NAME: &str = "signpdf-envelope.json";
@@ -210,6 +210,13 @@ pub struct SignRequest {
     /// signer confirms at signing (`document` mode).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opening: Option<crate::opening::OpeningSigningInput>,
+    /// Attestations the host obtained for this signature (envelope schema version 17), each a
+    /// compact JWS, embedded as given in the signature record
+    /// ([`SignatureRecord::attestations`]): today phone attestations ([`crate::phone`]), which
+    /// let the signer fill a slot that requires a phone code. Each must carry the `nonce` of
+    /// the signer's ID token (`sign` refuses one that does not); the verifier checks the rest.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attestations: Vec<String>,
 }
 
 /// Outcome of checking an embedded RFC 3161 timestamp.
@@ -648,6 +655,9 @@ fn validate_prepare_request(source_pdf: &[u8], request: &PrepareRequest) -> Resu
     for s in &request.signers {
         if let Err(e) = s.identity_policy.fillable_by_this_build() {
             return wf(format!("signer '{}' cannot be filled: the slot {e}", s.id));
+        }
+        if let Err(e) = s.identity_policy.check_phone_terms() {
+            return wf(format!("signer '{}': the slot {e}", s.id));
         }
     }
     if let Some(exp) = &request.policy.expiry {
@@ -1158,10 +1168,17 @@ fn prepare_inner(
     let now = now_rfc3339();
     let mut envelope = Envelope {
         // A live document keeps version 14, byte for byte what earlier builds wrote; only a test
-        // document needs version 15, and only a document with smart fields version 16
-        // ([`LIVE_SCHEMA_VERSION`]), which older verifiers refuse rather than misread.
-        schema_version: if request.fields.iter().any(form::uses_smart_fields) {
-            SCHEMA_VERSION
+        // document needs version 15, only a document with smart fields version 16, and only one
+        // with a slot that requires a phone code version 17 ([`LIVE_SCHEMA_VERSION`]), which
+        // older verifiers refuse rather than misread.
+        schema_version: if request.signers.iter().any(|s| {
+            s.identity_policy
+                .required_methods
+                .contains(&oidc::Method::Phone)
+        }) {
+            schema::PHONE_FROM
+        } else if request.fields.iter().any(form::uses_smart_fields) {
+            schema::SMART_FIELDS_FROM
         } else if request.test {
             TEST_SCHEMA_VERSION
         } else {
@@ -1823,7 +1840,8 @@ fn sign_at(
             } else {
                 Some(request.signer_id.as_str())
             };
-            let signer_id = resolve_signer_from_token(&env, &identity, asserted)?;
+            let signer_id =
+                resolve_signer_from_token(&env, &identity, asserted, &request.attestations)?;
             opening_flow::SignerProof {
                 identity,
                 signer_id,
@@ -1835,6 +1853,7 @@ fn sign_at(
         }
         Some(input) => opening_flow::opening_signer(pdf, &env, request, input, signer_key)?,
     };
+    check_signing_attestations(&env, request, &proof.id_token)?;
 
     // 3. Enforce signing order against the resolved slot (equal orders may sign in any order).
     let expected = env.expected_signers();
@@ -1865,6 +1884,31 @@ fn sign_at(
         tamper,
         redraw,
     )
+}
+
+/// The attestations of a sign request (envelope schema 17): only in an envelope of that version,
+/// and each made for this signature: its `nonce` (read without checking its signature, which
+/// the verifier does) is the one the signer's ID token carries.
+fn check_signing_attestations(env: &Envelope, request: &SignRequest, id_token: &str) -> Result<()> {
+    if request.attestations.is_empty() {
+        return Ok(());
+    }
+    if env.schema_version < schema::PHONE_FROM {
+        return Err(SignPdfError::Workflow(format!(
+            "a version-{} envelope cannot carry attestations",
+            env.schema_version
+        )));
+    }
+    let nonce = oidc::peek_nonce(id_token);
+    for a in &request.attestations {
+        if nonce.is_none() || crate::phone::peek_nonce(a) != nonce {
+            return Err(SignPdfError::Workflow(
+                "an attestation was not made for this signature: its nonce is not the ID token's"
+                    .into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Write the revision of a signer `proof` established (sign, and the verifier's rebuilding of a
@@ -1966,6 +2010,7 @@ fn sign_core(
         // The chosen initials, when they are stamped (signer-v1, a further initials field).
         initials: chosen_initials,
         binding: proof.binding.clone(),
+        attestations: request.attestations.clone(),
     };
     record.signature = signer_key.sign(&record_signing_payload(
         env.schema_version,
@@ -3486,6 +3531,7 @@ fn check_preparer_revision(
                 ),
                 rev.time_evidence(&env.created_by_id_token),
                 None,
+                Vec::new(),
                 &mut status,
             );
             if let AlgorithmVerdict::AcceptedByTimestamp(w) = &t.algorithms {
@@ -3770,13 +3816,42 @@ fn check_signer_revision(
                     status.idp_email = identity.email.clone();
                     status.idp_issuer = identity.issuer.clone();
                     status.idp_actor = identity.actor.clone();
+                    let slot = e0.signer(&r.signer_id).map(|s| &s.identity_policy);
+                    let attested = check_record_attestations(
+                        trust,
+                        algorithms,
+                        r,
+                        slot,
+                        t,
+                        cur.time_evidence(&r.id_token).existed_before,
+                    )
+                    .into_iter()
+                    .filter_map(|a| match a {
+                        Ok(basis) => Some(basis),
+                        Err(why) => {
+                            report.record(
+                                Finding::new(
+                                    m::PHONE_ATTESTATION_INVALID,
+                                    format!(
+                                        "signer '{}': a phone attestation does not count: {why}",
+                                        r.signer_id
+                                    ),
+                                )
+                                .signer(r.signer_id.clone())
+                                .revision(k as u32),
+                            );
+                            None
+                        }
+                    })
+                    .collect();
                     let tr = identity_check(
                         trust,
                         algorithms,
                         &identity,
                         (&r.id_token, &r.idp_jwk, &r.idp_audience),
                         cur.time_evidence(&r.id_token),
-                        e0.signer(&r.signer_id).map(|s| &s.identity_policy),
+                        slot,
+                        attested,
                         &mut status,
                     );
                     if let AlgorithmVerdict::AcceptedByTimestamp(w) = &tr.algorithms {
@@ -5255,7 +5330,9 @@ struct IdentityOutcome {
 /// its token and key ([`token_trust`]); then the algorithm policy's on the token's algorithms;
 /// then, for a signer, whether the assurance level computed from the token and the trust store
 /// meets the slot's `policy`. Sets the status's level and basis when the identity is anchored
-/// (trusted, or accepted by the insecure dev opt-in) and its algorithms accepted.
+/// (trusted, or accepted by the insecure dev opt-in) and its algorithms accepted. `attested`
+/// is the evidence of the record's valid phone attestations, added to the token's.
+#[allow(clippy::too_many_arguments)]
 fn identity_check(
     trust: &TrustStore,
     algorithms: &Algorithms,
@@ -5263,6 +5340,7 @@ fn identity_check(
     (token, jwk_json, audience): (&str, &str, &str),
     time: SigningTimeEvidence,
     policy: Option<&IdentityPolicy>,
+    attested: Vec<Basis>,
     status: &mut SignatureStatus,
 ) -> IdentityOutcome {
     let check = token_trust(trust, token, jwk_json, audience, time);
@@ -5288,7 +5366,7 @@ fn identity_check(
             algorithms: verdict,
         };
     }
-    let assessment = assess(trust, identity);
+    let assessment = assess(trust, identity).with(attested);
     status.level = Some(assessment.level);
     status.basis = assessment.basis.clone();
     if let Some(Err(why)) = policy.map(|p| assessment.meets(p)) {
@@ -5306,11 +5384,77 @@ fn identity_check(
     }
 }
 
+/// Whether `identity`, with the phone code its sign request's `attestations` claim for the slot
+/// ([`crate::phone::claimed_for`], read without checking: the verifier does), meets `policy` as
+/// a verifier without a trust store computes it.
+pub(crate) fn signing_assessment(
+    identity: &VerifiedIdentity,
+    attestations: &[String],
+    policy: &IdentityPolicy,
+) -> std::result::Result<(), String> {
+    assess(&TrustStore::empty(), identity)
+        .with(crate::phone::claimed_for(attestations, policy))
+        .meets(policy)
+}
+
 /// The assurance level of `identity` as `trust` sees its issuer ([`TrustStore::issuer_kind`]).
 /// At signing time the engine has no trust store: it uses [`TrustStore::empty`], which knows the
 /// well-known account providers and counts any other issuer as an email-code provider.
 fn assess(trust: &TrustStore, identity: &VerifiedIdentity) -> Assessment {
     identity.assess(trust.issuer_kind(&identity.issuer, identity.tenant_id.as_deref()))
+}
+
+/// Check each attestation of signature record `r` (envelope schema 17, [`crate::phone`]) for
+/// the slot `policy` it fills, `when` being the signing time its ID token is judged at: the
+/// evidence each valid one adds, or why one does not count (reported as
+/// `phone_attestation_invalid`). An attestation also counts only when the algorithm policy
+/// accepts its algorithms.
+fn check_record_attestations(
+    trust: &TrustStore,
+    algorithms: &Algorithms,
+    r: &SignatureRecord,
+    policy: Option<&IdentityPolicy>,
+    when: i64,
+    existed_before: Option<i64>,
+) -> Vec<std::result::Result<Basis, String>> {
+    if r.attestations.is_empty() {
+        return Vec::new();
+    }
+    let (Some(policy), Some(nonce), Some(iat), Some(signed_at)) = (
+        policy,
+        oidc::peek_nonce(&r.id_token),
+        oidc::peek_issued_at(&r.id_token),
+        unix_from_rfc3339(&r.signed_at),
+    ) else {
+        let why =
+            "the record's slot, ID token nonce and issue time, or signing time cannot be read";
+        return r
+            .attestations
+            .iter()
+            .map(|_| Err(why.to_string()))
+            .collect();
+    };
+    let ctx = crate::phone::AttestationContext {
+        policy,
+        id_token_nonce: &nonce,
+        id_token_issued_at: iat,
+        signed_at,
+        signing_time: when,
+        record_jwk: Some(&r.idp_jwk),
+        existed_before,
+    };
+    r.attestations
+        .iter()
+        .map(|a| {
+            let checked = crate::phone::check_attestation(a, &ctx, trust)?;
+            match algorithms.judge(&checked.algorithms, existed_before) {
+                AlgorithmVerdict::Refused(why) => Err(format!(
+                    "the algorithm policy does not accept its algorithms: {why}"
+                )),
+                _ => Ok(checked.basis),
+            }
+        })
+        .collect()
 }
 
 /// Judge every trusted timestamp's algorithms ([`crate::algorithms`]), from the last boundary of
@@ -5449,24 +5593,23 @@ fn resolve_signer_from_token(
     env: &Envelope,
     identity: &VerifiedIdentity,
     asserted: Option<&str>,
+    attestations: &[String],
 ) -> Result<String> {
     // The level as a verifier without a trust store computes it: the well-known providers are
-    // account providers, any other issuer an email-code provider (the verifier's trust store
-    // decides in the end).
-    let assessment = assess(&TrustStore::empty(), identity);
+    // account providers, any other issuer an email-code provider, plus the phone code an
+    // attestation claims for the slot (the verifier's trust store decides in the end).
+    let meets = |s: &Signer| signing_assessment(identity, attestations, &s.identity_policy);
     let pending = || {
         env.signers
             .iter()
             .filter(|s| s.status == SignerStatus::Pending)
             .filter(|s| identity.satisfies(&s.identity_policy).is_ok())
     };
-    let matches: Vec<&Signer> = pending()
-        .filter(|s| assessment.meets(&s.identity_policy).is_ok())
-        .collect();
+    let matches: Vec<&Signer> = pending().filter(|s| meets(s).is_ok()).collect();
 
     match matches.as_slice() {
         [] => Err(SignPdfError::Workflow(
-            match pending().find_map(|s| assessment.meets(&s.identity_policy).err()) {
+            match pending().find_map(|s| meets(s).err()) {
                 // The identity is the slot's, but its sign-in is not strong enough.
                 Some(why) => format!(
                     "verified identity {} ({}) cannot fill its slot: {why}",
@@ -6289,11 +6432,12 @@ mod tests {
             utc_offset: None,
             drawing: None,
             initials: None,
+            attestations: Vec::new(),
         };
         let env = Envelope {
             opening: None,
             test: false,
-            schema_version: SCHEMA_VERSION,
+            schema_version: crate::SCHEMA_VERSION,
             envelope_id: "env-test".into(),
             title: "T".into(),
             created_by: "preparer@example.com".into(),

@@ -251,7 +251,7 @@ pub fn render_named(report: &VerificationReport, product: &str) -> Vec<u8> {
                     f.name.as_deref().unwrap_or(&f.id),
                     f.field_type,
                     f.assigned_signer,
-                    f.value.as_deref().unwrap_or("")
+                    value_as_drawn(f)
                 )));
             }
             lines.push(Line::Blank);
@@ -298,6 +298,17 @@ pub fn render_named(report: &VerificationReport, product: &str) -> Vec<u8> {
     )));
 
     layout_pdf(&lines, product)
+}
+
+/// A field's value for the certificate. A number or a formula result as the field draws it on the
+/// page ("USD 1,850.00", not the stored "1850.00"), like the smart-field lines below; any other
+/// value as stored.
+fn value_as_drawn(f: &crate::model::Field) -> String {
+    let stored = f.value.as_deref().unwrap_or("");
+    match f.check() {
+        Ok(check @ crate::formats::FieldCheck::Number(_)) => check.display(stored),
+        _ => stored.to_string(),
+    }
 }
 
 /// A time-stamp authority's name, or `?`.
@@ -628,6 +639,68 @@ mod tests {
         assert!(w.iter().all(|l| l.chars().count() <= 20));
         let w = wrap(&"x".repeat(45), 20);
         assert_eq!(w.len(), 3);
+    }
+
+    #[test]
+    fn a_number_value_is_printed_as_the_field_draws_it() {
+        use crate::model::{Field, FieldType, Rect};
+        use crate::numbers::{NumberFormat, NumberStyle};
+        let field = |t: FieldType, value: &str, number_format: Option<NumberFormat>| Field {
+            id: "f1".into(),
+            field_type: t,
+            page: 0,
+            rect: Rect {
+                x: 10.0,
+                y: 10.0,
+                w: 100.0,
+                h: 20.0,
+            },
+            assigned_signer: "s1".into(),
+            required: false,
+            value: Some(value.into()),
+            label: None,
+            group: None,
+            options: None,
+            date_format: None,
+            signing_date: false,
+            number_format,
+            value_format: None,
+            length: None,
+            check_message: None,
+            formula: None,
+            name: None,
+            condition: None,
+            prefill: None,
+        };
+        let usd = NumberFormat {
+            decimals: 2,
+            style: NumberStyle::CommaPoint,
+            currency: Some("USD".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            value_as_drawn(&field(FieldType::Number, "1850.00", Some(usd.clone()))),
+            "USD 1,850.00"
+        );
+        assert_eq!(
+            value_as_drawn(&field(FieldType::Formula, "-1234.50", Some(usd))),
+            "USD -1,234.50"
+        );
+        let euro = NumberFormat {
+            decimals: 2,
+            style: NumberStyle::PointComma,
+            currency: None,
+            ..Default::default()
+        };
+        assert_eq!(
+            value_as_drawn(&field(FieldType::Number, "1850.5", Some(euro))),
+            "1.850,5"
+        );
+        // Other kinds keep the stored value.
+        assert_eq!(
+            value_as_drawn(&field(FieldType::Text, "1850.00", None)),
+            "1850.00"
+        );
     }
 
     #[test]

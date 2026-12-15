@@ -8,13 +8,12 @@
 mod common;
 
 use common::*;
-use signpdf_core::schema::{decode_envelope, encode_envelope};
+use signpdf_core::schema::{decode_envelope, encode_envelope, SMART_FIELDS_FROM};
 use signpdf_core::workflow::testing::sign_malicious;
 use signpdf_core::{
     container, field_visibility, prepare, read_envelope, sign, verify, ConditionMatch,
     ConditionTest, Field, FieldCondition, FieldType, FormulaSpec, NumberFormat, Prefill,
-    SigningOrder, TestKind, VerificationReport, LIVE_SCHEMA_VERSION, SCHEMA_VERSION,
-    TEST_SCHEMA_VERSION,
+    SigningOrder, TestKind, VerificationReport, LIVE_SCHEMA_VERSION, TEST_SCHEMA_VERSION,
 };
 
 fn test(field: &str, test: TestKind) -> ConditionTest {
@@ -193,7 +192,7 @@ fn hidden_fields_are_empty_and_prefills_are_written_and_verified() {
     let prepared = prepared_with(lease()).unwrap();
     assert_eq!(
         read_envelope(&prepared).unwrap().schema_version,
-        SCHEMA_VERSION
+        SMART_FIELDS_FROM
     );
     // No pets, no parking: the details and the plate are hidden, so not required.
     let jo = signs(
@@ -237,10 +236,10 @@ fn hidden_fields_are_empty_and_prefills_are_written_and_verified() {
         text.contains("Filled in by the sender before sending"),
         "{text}"
     );
-    // Field values name a field by its name, not its id (SF8). Parentheses are escaped in the
-    // PDF's text strings.
+    // Field values name a field by its name, not its id (SF8), and show a number as the field
+    // draws it, after its currency (Run 72 A). Parentheses are escaped in the PDF's text strings.
     assert!(
-        text.contains(r"(Monthly rent \(Number, signer s1\): 1850.00)"),
+        text.contains(r"(Monthly rent \(Number, signer s1\): USD 1850.00)"),
         "{text}"
     );
     assert!(
@@ -371,7 +370,7 @@ fn the_version_follows_what_the_document_uses() {
     )])
     .unwrap();
     let env = read_envelope(&named_only).unwrap();
-    assert_eq!(env.schema_version, SCHEMA_VERSION);
+    assert_eq!(env.schema_version, SMART_FIELDS_FROM);
     // Round trip, and an older version cannot claim smart fields.
     let raw = serde_json::to_vec(&env).unwrap();
     assert_eq!(

@@ -1,0 +1,1425 @@
+{
+  "valid": true,
+  "integrity_ok": true,
+  "identities_trusted": true,
+  "original_len": 129518,
+  "document_sha256": "24eb305a7af08838660639dc82344dc65051ffa71be62daba0e1c936d05bcedb",
+  "complete": true,
+  "declined": false,
+  "audit_ok": true,
+  "order_ok": true,
+  "preparer": {
+    "index": 0,
+    "kind": "prepared",
+    "signer_id": "",
+    "actor_fingerprint": "65767a09c9122bd9c84f48365af5c4db52f5fb29e61c1d74d37840c5b1bb9fd1",
+    "signed_at": "2026-12-15T21:13:28.7351936Z",
+    "time_source": "device",
+    "token_issued_at": "2026-12-15T21:13:23Z",
+    "valid": true,
+    "detail": "preparer signature valid; identity verified as alice@example.com via https://issuer.test",
+    "idp_email": "alice@example.com",
+    "idp_issuer": "https://issuer.test",
+    "level": "L2",
+    "basis": [
+      {
+        "method": "account",
+        "issuer": "https://issuer.test"
+      }
+    ],
+    "identity_trust": "insecure-dev",
+    "signature_code": "65767a09"
+  },
+  "signatures": [
+    {
+      "index": 1,
+      "kind": "signed",
+      "signer_id": "s1",
+      "actor_fingerprint": "44ecd0976a16e6d7fc0267e6239dfe589073ebacb480125c94d40f20d4dbe601",
+      "signed_at": "2026-12-15T21:13:28Z",
+      "time_source": "device",
+      "token_issued_at": "2026-12-15T21:13:23Z",
+      "valid": true,
+      "detail": "PAdES signature valid; identity verified as alice@example.com via https://issuer.test",
+      "timestamp": {
+        "kind": "signature",
+        "time": "2026-12-15T21:13:28Z",
+        "verified": true,
+        "signature_valid": true,
+        "trusted": false,
+        "tsa_name": "SignPDF Demo TSA",
+        "serial": "2a",
+        "detail": "TSA certificate does not chain to a trusted timestamp anchor"
+      },
+      "idp_email": "alice@example.com",
+      "idp_issuer": "https://issuer.test",
+      "level": "L2",
+      "basis": [
+        {
+          "method": "account",
+          "issuer": "https://issuer.test"
+        }
+      ],
+      "identity_trust": "insecure-dev",
+      "signature_code": "44ecd097",
+      "utc_offset": "+09:00",
+      "local_signed_at": "2026-12-16T06:13:28+09:00",
+      "esign_consent": {
+        "version": "demo-1",
+        "lang": "en",
+        "sha256": "e353906e8ddc2b5f4fe66deb71d27527e5f3bc47012600411331c5ec0073d145",
+        "at": "2026-12-15T21:12:28Z"
+      },
+      "binding": {
+        "mode": "document"
+      },
+      "drawing": "typed"
+    },
+    {
+      "index": 2,
+      "kind": "signed",
+      "signer_id": "s2",
+      "actor_fingerprint": "6f67f13832edf7a24bc2eada5a02a2ee1b01fbec24ff4ee087d8c4e57fb48368",
+      "signed_at": "2026-12-15T21:13:28Z",
+      "time_source": "device",
+      "token_issued_at": "2026-12-15T21:13:23Z",
+      "valid": true,
+      "detail": "PAdES signature valid; identity verified as bob@example.com via https://issuer.test",
+      "timestamp": {
+        "kind": "signature",
+        "time": "2026-12-15T21:13:28Z",
+        "verified": true,
+        "signature_valid": true,
+        "trusted": false,
+        "tsa_name": "SignPDF Demo TSA",
+        "serial": "2a",
+        "detail": "TSA certificate does not chain to a trusted timestamp anchor"
+      },
+      "idp_email": "bob@example.com",
+      "idp_issuer": "https://issuer.test",
+      "level": "L3",
+      "basis": [
+        {
+          "method": "organization",
+          "issuer": "https://issuer.test",
+          "organization": "example.com"
+        },
+        {
+          "method": "phone",
+          "issuer": "https://issuer.test",
+          "phone_hint": "47"
+        }
+      ],
+      "identity_trust": "insecure-dev",
+      "signature_code": "6f67f138",
+      "utc_offset": "-05:00",
+      "local_signed_at": "2026-12-15T16:13:28-05:00",
+      "esign_consent": {
+        "version": "demo-1",
+        "lang": "fr",
+        "sha256": "ba81d328d19a9b27e28698a7046c6d152ee89c13b47c8a556e8c2efb0730ff73",
+        "ref_sha256": "e353906e8ddc2b5f4fe66deb71d27527e5f3bc47012600411331c5ec0073d145",
+        "at": "2026-12-15T21:12:28Z"
+      },
+      "binding": {
+        "mode": "document"
+      },
+      "drawing": "drawn"
+    }
+  ],
+  "messages": [],
+  "warnings": [
+    "INSECURE: this verification trusts the bundled dev identity provider; never use this setting for real documents"
+  ],
+  "findings": [
+    {
+      "code": "insecure_dev_trust",
+      "severity": "warning",
+      "text": "INSECURE: this verification trusts the bundled dev identity provider; never use this setting for real documents"
+    }
+  ],
+  "service_link": "https://sign.example.com/envelopes/demo-nda",
+  "pades_level": "B-B",
+  "algorithm_policy": {
+    "version": 1,
+    "source": "builtin"
+  },
+  "form": {
+    "hidden": [
+      {
+        "field": "postal-address",
+        "name": "Postal address",
+        "signer": "s2",
+        "rule": "\"Send my copy\" is By post"
+      }
+    ],
+    "prefilled": [
+      {
+        "field": "fee",
+        "name": "Annual fee",
+        "signer": "s2",
+        "signer_can_change": false,
+        "changed": false,
+        "sender_value": "EUR 12 500,00",
+        "value": "EUR 12 500,00"
+      }
+    ]
+  },
+  "envelope": {
+    "schema_version": 17,
+    "envelope_id": "45c5a5ccbc5ad82e3b18e832754b18d1",
+    "title": "Mutual NDA",
+    "created_by": "alice@example.com",
+    "created_at": "2026-12-15T21:13:28.7351936Z",
+    "created_by_pubkey": "BJjzXOEgBgOCDP2fYnbTOCYLY4q4rL41VNZSTrbqZi0wJeFto9LDNsNjI50Kom/w4DEJivuQXjH17IEY8NrRuhw=",
+    "created_by_id_token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImVzLXRlc3QtMSIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJzaWducGRmLWNsaS1kZXYiLCJlbWFpbCI6ImFsaWNlQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsImV4cCI6MTc5NzM3MjgwOCwiaWF0IjoxNzk3MzY5MjAzLCJpc3MiOiJodHRwczovL2lzc3Vlci50ZXN0IiwibmFtZSI6ImFsaWNlQGV4YW1wbGUuY29tIiwibm9uY2UiOiI0YWJlYzBhZjIxYjdmMmZiNDFkZjNhNjc2N2VkMTk5YWRhZGRmNTk5MzliMGJhZTVhYjJjZWY2OGRhNDg1OGQxIiwic3ViIjoiZGV2fGFsaWNlQGV4YW1wbGUuY29tIn0.cvC0WTmefJap5TsVDosPfFHhB5qCsy4YCVoZpwk4TZ4cCpep-WlSu3sk3E1-4svduVhfN-_rBP_VS8fHhoqDgA",
+    "created_by_idp_jwk": "{\"kty\":\"EC\",\"kid\":\"es-test-1\",\"alg\":\"ES256\",\"crv\":\"P-256\",\"x\":\"TZLG-1penvLuCb5jGsayQbj_UnhBMj7NVzYN88RfjbI\",\"y\":\"VRZ_yK0CTnr6-p7HNIIYYsoCOa-F8KoXeUbl-1SP114\"}",
+    "created_by_issuer": "https://issuer.test",
+    "created_by_email": "alice@example.com",
+    "created_by_audience": "signpdf-cli-dev",
+    "source_digest": "1c10adb524c6c3d5a5a8e86b5fe61ef13aab69ee1d7924c2571659655dfd5085",
+    "source_len": 607,
+    "signers": [
+      {
+        "id": "s1",
+        "name": "Alice Example",
+        "handle": "alice@example.com",
+        "role": "Disclosing Party",
+        "order": 1,
+        "status": "signed",
+        "identity_policy": {
+          "allowed_issuers": [
+            "https://issuer.test"
+          ],
+          "required_email": "alice@example.com",
+          "min_level": "L1"
+        },
+        "public_key": "BDZvIFKBKuuk6nZGB01THQtPw8KgpxoGIINSLgeoOOuFnMsx9x3Doi9mkw+Xr4Pm+nNI043FIu87eoyMZG3J3SA=",
+        "fingerprint": "44ecd0976a16e6d7fc0267e6239dfe589073ebacb480125c94d40f20d4dbe601"
+      },
+      {
+        "id": "s2",
+        "name": "Bob Builder",
+        "handle": "bob@example.com",
+        "role": "Receiving Party",
+        "order": 2,
+        "status": "signed",
+        "identity_policy": {
+          "allowed_issuers": [
+            "https://issuer.test"
+          ],
+          "required_email": "bob@example.com",
+          "required_domain": "example.com",
+          "min_level": "L3",
+          "required_methods": [
+            "organization",
+            "phone"
+          ],
+          "phone_commitment": "YCaRwzraAfeGuhJOrGC94-TYYn4jun6TuMFnpqK7icc",
+          "phone_hint": "47"
+        },
+        "public_key": "BEFmijU1esS5nzR+FxlzPi12Doj1zqOMW0oM0qCMQ6mc+c8bFhVF++0rbUAaMe0gIRYzsKMlrGoqnitsaoRrV2g=",
+        "fingerprint": "6f67f13832edf7a24bc2eada5a02a2ee1b01fbec24ff4ee087d8c4e57fb48368"
+      }
+    ],
+    "fields": [
+      {
+        "id": "f1",
+        "field_type": "signature",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 120.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s1",
+        "required": true,
+        "name": "Alice's signature"
+      },
+      {
+        "id": "d1",
+        "field_type": "date",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 180.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s1",
+        "required": true,
+        "value": "2026-12-16",
+        "date_format": "DD/MM/YYYY",
+        "signing_date": true,
+        "name": "Date signed by Alice"
+      },
+      {
+        "id": "f2",
+        "field_type": "signature",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 260.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "name": "Bob's signature"
+      },
+      {
+        "id": "t2",
+        "field_type": "text",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 320.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "value": "Bob Builder Ltd",
+        "name": "Company name"
+      },
+      {
+        "id": "accept",
+        "field_type": "checkbox",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 380.0,
+          "w": 240.0,
+          "h": 16.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "value": "true",
+        "label": "I have read and accept this NDA",
+        "name": "I have read and accept this NDA"
+      },
+      {
+        "id": "copy-email",
+        "field_type": "radio",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 430.0,
+          "w": 240.0,
+          "h": 16.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "value": "true",
+        "label": "By email",
+        "group": "Send my copy"
+      },
+      {
+        "id": "copy-post",
+        "field_type": "radio",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 408.0,
+          "w": 240.0,
+          "h": 16.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "value": "false",
+        "label": "By post",
+        "group": "Send my copy"
+      },
+      {
+        "id": "notes",
+        "field_type": "multiline",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 470.0,
+          "w": 240.0,
+          "h": 44.0
+        },
+        "assigned_signer": "s2",
+        "required": false,
+        "value": "Please send the countersigned copy to our legal team.\nOffice hours: 9 to 5.",
+        "label": "Delivery notes",
+        "name": "Delivery notes"
+      },
+      {
+        "id": "format",
+        "field_type": "dropdown",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 530.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "value": "PDF",
+        "label": "Copy format",
+        "options": [
+          "Paper",
+          "PDF"
+        ],
+        "name": "Copy format"
+      },
+      {
+        "id": "start",
+        "field_type": "date",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 590.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "value": "2026-12-01",
+        "label": "Start date",
+        "date_format": "MM/DD/YYYY",
+        "name": "Start date"
+      },
+      {
+        "id": "fee",
+        "field_type": "number",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 650.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "value": "12500.00",
+        "label": "Annual fee",
+        "number_format": {
+          "decimals": 2,
+          "min": "0",
+          "max": "1000000",
+          "style": "1 234,5",
+          "currency": "EUR"
+        },
+        "name": "Annual fee",
+        "prefill": {
+          "value": "12500.00",
+          "signer_can_change": false
+        }
+      },
+      {
+        "id": "notice-email",
+        "field_type": "text",
+        "page": 0,
+        "rect": {
+          "x": 330.0,
+          "y": 320.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "value": "Legal@bob.example",
+        "label": "Notices to (email)",
+        "value_format": {
+          "kind": "email"
+        },
+        "length": {
+          "max": 80
+        },
+        "name": "Notices to (email)"
+      },
+      {
+        "id": "ein",
+        "field_type": "text",
+        "page": 0,
+        "rect": {
+          "x": 330.0,
+          "y": 380.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "value": "12-3456789",
+        "label": "Employer ID (EIN)",
+        "value_format": {
+          "kind": "us_ein"
+        },
+        "name": "Employer ID (EIN)"
+      },
+      {
+        "id": "po",
+        "field_type": "text",
+        "page": 0,
+        "rect": {
+          "x": 330.0,
+          "y": 440.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "value": "PO-2026-118",
+        "label": "Purchase order",
+        "value_format": {
+          "kind": "pattern",
+          "pattern": "PO-\\d{4}-\\d{3}"
+        },
+        "check_message": "Write the order number as PO-2026-123.",
+        "name": "Purchase order"
+      },
+      {
+        "id": "seats",
+        "field_type": "number",
+        "page": 0,
+        "rect": {
+          "x": 330.0,
+          "y": 500.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "value": "3",
+        "label": "Seats",
+        "number_format": {
+          "decimals": 0,
+          "min": "1",
+          "max": "500"
+        },
+        "name": "Seats"
+      },
+      {
+        "id": "total",
+        "field_type": "formula",
+        "page": 0,
+        "rect": {
+          "x": 330.0,
+          "y": 560.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "value": "37500.00",
+        "label": "Total",
+        "number_format": {
+          "decimals": 2,
+          "style": "1 234,5",
+          "currency": "EUR"
+        },
+        "formula": {
+          "expr": "{seats} * {fee} + {format} + {Send my copy}",
+          "map": {
+            "Send my copy": {
+              "By email": "0",
+              "By post": "10"
+            },
+            "format": {
+              "PDF": "0",
+              "Paper": "25"
+            }
+          }
+        },
+        "name": "Total"
+      },
+      {
+        "id": "postal-address",
+        "field_type": "text",
+        "page": 0,
+        "rect": {
+          "x": 330.0,
+          "y": 620.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "label": "Postal address",
+        "name": "Postal address",
+        "condition": {
+          "match": "all",
+          "tests": [
+            {
+              "field": "Send my copy",
+              "test": "is",
+              "value": "By post"
+            }
+          ]
+        }
+      }
+    ],
+    "policy": {
+      "signing_order": "sequential",
+      "allowed_signature_types": [
+        "PAdES"
+      ],
+      "signature_timestamps": "required"
+    },
+    "signatures": [
+      {
+        "kind": "signed",
+        "signer_id": "s1",
+        "fingerprint": "44ecd0976a16e6d7fc0267e6239dfe589073ebacb480125c94d40f20d4dbe601",
+        "public_key": "BDZvIFKBKuuk6nZGB01THQtPw8KgpxoGIINSLgeoOOuFnMsx9x3Doi9mkw+Xr4Pm+nNI043FIu87eoyMZG3J3SA=",
+        "algorithm": "ECDSA_P256_SHA256",
+        "signed_at": "2026-12-15T21:13:28Z",
+        "doc_digest": "e22a3fee92aaba70299e172607a59fac5cb3647f28f5ca45a09b4de9f917711e",
+        "signed_prefix_len": 7300,
+        "signature": "MEUCIQCAq7pzxj8Ghs9jnWkpWrG41/aRL+xhQs9mVkQcajPmLQIgArvTlbqqeQPDPEwjQW+8a341vQMgMVflAdJnYEjm7u0=",
+        "revision": 0,
+        "id_token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImVzLXRlc3QtMSIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJzaWducGRmLWNsaS1kZXYiLCJlbWFpbCI6ImFsaWNlQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsImV4cCI6MTc5NzM3MjgwOCwiaWF0IjoxNzk3MzY5MjAzLCJpc3MiOiJodHRwczovL2lzc3Vlci50ZXN0IiwibmFtZSI6ImFsaWNlQGV4YW1wbGUuY29tIiwibm9uY2UiOiI0NThhYjk1ZjYyMTc3NDJkYzMwYzA1MDdhMjI2NWI5YjdmNWJmODhjMmM4MjYzODc4ZjZjMGRhYzI0MzU4MjIwIiwic3ViIjoiZGV2fGFsaWNlQGV4YW1wbGUuY29tIn0.KONRWXNqvGRuilJhbrVZtwSsRoTbrLtdxumTHZlJN624p4gn1YF7uRCmJ4xr___qoIMZ4fmZJRRmwJ3Xir6-Gw",
+        "idp_jwk": "{\"kty\":\"EC\",\"kid\":\"es-test-1\",\"alg\":\"ES256\",\"crv\":\"P-256\",\"x\":\"qH_tFB9IpWgGdu_XbEE_SlGqxna8K6Wa6gH4fexYsic\",\"y\":\"_ttCth6lwiIRX47Nc6VfBC67Ha8AhFmpi55mfeEy1zw\"}",
+        "idp_issuer": "https://issuer.test",
+        "idp_subject": "dev|alice@example.com",
+        "idp_email": "alice@example.com",
+        "idp_audience": "signpdf-cli-dev",
+        "utc_offset": "+09:00",
+        "drawing": {
+          "kind": "typed",
+          "paths": [
+            [
+              [
+                0.0,
+                -30.0
+              ],
+              [
+                13.3,
+                -56.7,
+                25.0,
+                -70.0,
+                35.0,
+                -70.0
+              ],
+              [
+                45.0,
+                -70.0,
+                56.7,
+                -56.7,
+                70.0,
+                -30.0
+              ],
+              [
+                60.0,
+                -25.0
+              ],
+              [
+                46.7,
+                -45.0,
+                37.5,
+                -55.0,
+                32.5,
+                -55.0
+              ],
+              [
+                27.5,
+                -55.0,
+                20.0,
+                -45.0,
+                10.0,
+                -25.0
+              ]
+            ],
+            [
+              [
+                74.0,
+                0.0
+              ],
+              [
+                84.0,
+                -60.0
+              ],
+              [
+                94.0,
+                -60.0
+              ],
+              [
+                84.0,
+                0.0
+              ]
+            ],
+            [
+              [
+                100.0,
+                -25.0
+              ],
+              [
+                100.0,
+                -41.7,
+                108.3,
+                -50.0,
+                125.0,
+                -50.0
+              ],
+              [
+                141.7,
+                -50.0,
+                150.0,
+                -41.7,
+                150.0,
+                -25.0
+              ],
+              [
+                150.0,
+                -8.3,
+                141.7,
+                0.0,
+                125.0,
+                0.0
+              ],
+              [
+                108.3,
+                0.0,
+                100.0,
+                -8.3,
+                100.0,
+                -25.0
+              ]
+            ],
+            [
+              [
+                110.0,
+                -25.0
+              ],
+              [
+                110.0,
+                -15.0,
+                115.0,
+                -10.0,
+                125.0,
+                -10.0
+              ],
+              [
+                135.0,
+                -10.0,
+                140.0,
+                -15.0,
+                140.0,
+                -25.0
+              ],
+              [
+                140.0,
+                -35.0,
+                135.0,
+                -40.0,
+                125.0,
+                -40.0
+              ],
+              [
+                115.0,
+                -40.0,
+                110.0,
+                -35.0,
+                110.0,
+                -25.0
+              ]
+            ],
+            [
+              [
+                159.0,
+                0.0
+              ],
+              [
+                169.0,
+                -60.0
+              ],
+              [
+                179.0,
+                -60.0
+              ],
+              [
+                169.0,
+                0.0
+              ]
+            ],
+            [
+              [
+                185.0,
+                -25.0
+              ],
+              [
+                185.0,
+                -41.7,
+                193.3,
+                -50.0,
+                210.0,
+                -50.0
+              ],
+              [
+                226.7,
+                -50.0,
+                235.0,
+                -41.7,
+                235.0,
+                -25.0
+              ],
+              [
+                235.0,
+                -8.3,
+                226.7,
+                0.0,
+                210.0,
+                0.0
+              ],
+              [
+                193.3,
+                0.0,
+                185.0,
+                -8.3,
+                185.0,
+                -25.0
+              ]
+            ],
+            [
+              [
+                195.0,
+                -25.0
+              ],
+              [
+                195.0,
+                -15.0,
+                200.0,
+                -10.0,
+                210.0,
+                -10.0
+              ],
+              [
+                220.0,
+                -10.0,
+                225.0,
+                -15.0,
+                225.0,
+                -25.0
+              ],
+              [
+                225.0,
+                -35.0,
+                220.0,
+                -40.0,
+                210.0,
+                -40.0
+              ],
+              [
+                200.0,
+                -40.0,
+                195.0,
+                -35.0,
+                195.0,
+                -25.0
+              ]
+            ],
+            [
+              [
+                265.0,
+                -30.0
+              ],
+              [
+                278.3,
+                -56.7,
+                290.0,
+                -70.0,
+                300.0,
+                -70.0
+              ],
+              [
+                310.0,
+                -70.0,
+                321.7,
+                -56.7,
+                335.0,
+                -30.0
+              ],
+              [
+                325.0,
+                -25.0
+              ],
+              [
+                311.7,
+                -45.0,
+                302.5,
+                -55.0,
+                297.5,
+                -55.0
+              ],
+              [
+                292.5,
+                -55.0,
+                285.0,
+                -45.0,
+                275.0,
+                -25.0
+              ]
+            ],
+            [
+              [
+                339.0,
+                0.0
+              ],
+              [
+                349.0,
+                -60.0
+              ],
+              [
+                359.0,
+                -60.0
+              ],
+              [
+                349.0,
+                0.0
+              ]
+            ],
+            [
+              [
+                365.0,
+                -25.0
+              ],
+              [
+                365.0,
+                -41.7,
+                373.3,
+                -50.0,
+                390.0,
+                -50.0
+              ],
+              [
+                406.7,
+                -50.0,
+                415.0,
+                -41.7,
+                415.0,
+                -25.0
+              ],
+              [
+                415.0,
+                -8.3,
+                406.7,
+                0.0,
+                390.0,
+                0.0
+              ],
+              [
+                373.3,
+                0.0,
+                365.0,
+                -8.3,
+                365.0,
+                -25.0
+              ]
+            ],
+            [
+              [
+                375.0,
+                -25.0
+              ],
+              [
+                375.0,
+                -15.0,
+                380.0,
+                -10.0,
+                390.0,
+                -10.0
+              ],
+              [
+                400.0,
+                -10.0,
+                405.0,
+                -15.0,
+                405.0,
+                -25.0
+              ],
+              [
+                405.0,
+                -35.0,
+                400.0,
+                -40.0,
+                390.0,
+                -40.0
+              ],
+              [
+                380.0,
+                -40.0,
+                375.0,
+                -35.0,
+                375.0,
+                -25.0
+              ]
+            ],
+            [
+              [
+                424.0,
+                0.0
+              ],
+              [
+                434.0,
+                -60.0
+              ],
+              [
+                444.0,
+                -60.0
+              ],
+              [
+                434.0,
+                0.0
+              ]
+            ],
+            [
+              [
+                454.0,
+                0.0
+              ],
+              [
+                464.0,
+                -60.0
+              ],
+              [
+                474.0,
+                -60.0
+              ],
+              [
+                464.0,
+                0.0
+              ]
+            ],
+            [
+              [
+                484.0,
+                0.0
+              ],
+              [
+                494.0,
+                -60.0
+              ],
+              [
+                504.0,
+                -60.0
+              ],
+              [
+                494.0,
+                0.0
+              ]
+            ],
+            [
+              [
+                510.0,
+                -25.0
+              ],
+              [
+                510.0,
+                -41.7,
+                518.3,
+                -50.0,
+                535.0,
+                -50.0
+              ],
+              [
+                551.7,
+                -50.0,
+                560.0,
+                -41.7,
+                560.0,
+                -25.0
+              ],
+              [
+                560.0,
+                -8.3,
+                551.7,
+                0.0,
+                535.0,
+                0.0
+              ],
+              [
+                518.3,
+                0.0,
+                510.0,
+                -8.3,
+                510.0,
+                -25.0
+              ]
+            ],
+            [
+              [
+                520.0,
+                -25.0
+              ],
+              [
+                520.0,
+                -15.0,
+                525.0,
+                -10.0,
+                535.0,
+                -10.0
+              ],
+              [
+                545.0,
+                -10.0,
+                550.0,
+                -15.0,
+                550.0,
+                -25.0
+              ],
+              [
+                550.0,
+                -35.0,
+                545.0,
+                -40.0,
+                535.0,
+                -40.0
+              ],
+              [
+                525.0,
+                -40.0,
+                520.0,
+                -35.0,
+                520.0,
+                -25.0
+              ]
+            ]
+          ]
+        }
+      },
+      {
+        "kind": "signed",
+        "signer_id": "s2",
+        "fingerprint": "6f67f13832edf7a24bc2eada5a02a2ee1b01fbec24ff4ee087d8c4e57fb48368",
+        "public_key": "BEFmijU1esS5nzR+FxlzPi12Doj1zqOMW0oM0qCMQ6mc+c8bFhVF++0rbUAaMe0gIRYzsKMlrGoqnitsaoRrV2g=",
+        "algorithm": "ECDSA_P256_SHA256",
+        "signed_at": "2026-12-15T21:13:28Z",
+        "doc_digest": "7b55b1f03be993763bf68736bc8d53307e4249b479e54f00404b21f7465d360a",
+        "signed_prefix_len": 64644,
+        "signature": "MEUCIQCuLfgoKQphcGCe1YoVo1bBL8K0S3SOpctSGJsRg6RAvgIgUy3NpU3dbGYGv1t3dzOwjNIR32gp5+Xph+PtR9NSQpI=",
+        "revision": 1,
+        "id_token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImVzLXRlc3QtMSIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJzaWducGRmLWNsaS1kZXYiLCJlbWFpbCI6ImJvYkBleGFtcGxlLmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJleHAiOjE3OTczNzI4MDgsImhkIjoiZXhhbXBsZS5jb20iLCJpYXQiOjE3OTczNjkyMDMsImlzcyI6Imh0dHBzOi8vaXNzdWVyLnRlc3QiLCJuYW1lIjoiYm9iQGV4YW1wbGUuY29tIiwibm9uY2UiOiJiNzA5OGUwOTZiMDJkY2I0ODg2ZGI0NjViZWRiMDVkMGQ2NWMxNjk5NjVmZmJkYzA1YmUyMjViN2ZkNmM2NjIwIiwic3ViIjoiZGV2fGJvYkBleGFtcGxlLmNvbSJ9.pIrmCf3CmN7XNoJrkgng4W4_W1pu6W8Y-LZm9UExdi1ug7hkC4XYoIMe1aMvmBgreLXx8eUi86nPA3ymLmv0bw",
+        "idp_jwk": "{\"kty\":\"EC\",\"kid\":\"es-test-1\",\"alg\":\"ES256\",\"crv\":\"P-256\",\"x\":\"IKx10ciSlQQ7LHLJdP4CfdhQlBNiyq4RDy79bp7WbRw\",\"y\":\"EII3ljjAFDTtIWEVStGOJtlbeYFXyw0MA66V9Oy9Ll4\"}",
+        "idp_issuer": "https://issuer.test",
+        "idp_subject": "dev|bob@example.com",
+        "idp_email": "bob@example.com",
+        "idp_audience": "signpdf-cli-dev",
+        "utc_offset": "-05:00",
+        "drawing": {
+          "kind": "drawn",
+          "strokes": [
+            [
+              [
+                12.0,
+                24.0
+              ],
+              [
+                13.462545,
+                16.751953
+              ],
+              [
+                13.029568,
+                10.890925
+              ],
+              [
+                11.208204,
+                7.394552
+              ],
+              [
+                8.745657,
+                6.814663
+              ],
+              [
+                6.499999,
+                9.190966
+              ],
+              [
+                5.2917957,
+                14.054675
+              ],
+              [
+                5.762228,
+                20.51956
+              ],
+              [
+                8.262232,
+                27.443024
+              ],
+              [
+                12.791799,
+                33.627926
+              ],
+              [
+                19.0,
+                38.02961
+              ],
+              [
+                26.24566,
+                39.932243
+              ],
+              [
+                33.708206,
+                39.064735
+              ],
+              [
+                40.529568,
+                35.637646
+              ],
+              [
+                45.962547,
+                30.296282
+              ],
+              [
+                49.5,
+                23.999998
+              ],
+              [
+                50.962547,
+                17.850132
+              ],
+              [
+                50.529564,
+                12.897415
+              ],
+              [
+                48.708195,
+                9.962402
+              ],
+              [
+                46.245655,
+                9.499871
+              ],
+              [
+                44.0,
+                11.529237
+              ],
+              [
+                42.791798,
+                15.641692
+              ],
+              [
+                43.26223,
+                21.080923
+              ],
+              [
+                45.76223,
+                26.881653
+              ],
+              [
+                50.291798,
+                32.040905
+              ],
+              [
+                56.5,
+                35.69134
+              ],
+              [
+                63.745663,
+                37.247032
+              ],
+              [
+                71.208206,
+                36.496883
+              ],
+              [
+                78.02957,
+                33.631157
+              ],
+              [
+                83.46255,
+                29.198097
+              ],
+              [
+                87.0,
+                23.999996
+              ],
+              [
+                88.46255,
+                18.948332
+              ],
+              [
+                88.029564,
+                14.903897
+              ],
+              [
+                86.20819,
+                12.530255
+              ],
+              [
+                83.74565,
+                12.1850815
+              ],
+              [
+                81.5,
+                13.867502
+              ],
+              [
+                80.29179,
+                17.228727
+              ],
+              [
+                80.76222,
+                21.642292
+              ],
+              [
+                83.26223,
+                26.3203
+              ],
+              [
+                87.791794,
+                30.453873
+              ],
+              [
+                94.00001,
+                33.353077
+              ],
+              [
+                101.24566,
+                34.56182
+              ],
+              [
+                108.7082,
+                33.92903
+              ],
+              [
+                115.52955,
+                31.624672
+              ],
+              [
+                120.96255,
+                28.0999
+              ],
+              [
+                124.5,
+                24.0
+              ],
+              [
+                125.96255,
+                20.046524
+              ],
+              [
+                125.529564,
+                16.910393
+              ],
+              [
+                123.7082,
+                15.098109
+              ],
+              [
+                121.24566,
+                14.870289
+              ],
+              [
+                119.0,
+                16.20577
+              ],
+              [
+                117.79179,
+                18.815742
+              ],
+              [
+                118.26223,
+                22.203648
+              ],
+              [
+                120.76223,
+                25.758934
+              ],
+              [
+                125.291794,
+                28.86686
+              ],
+              [
+                131.50002,
+                31.01481
+              ],
+              [
+                138.74567,
+                31.876614
+              ],
+              [
+                146.2082,
+                31.361177
+              ],
+              [
+                153.02957,
+                29.618176
+              ],
+              [
+                158.46255,
+                27.001709
+              ],
+              [
+                162.0,
+                23.999994
+              ]
+            ],
+            [
+              [
+                4.0,
+                52.0
+              ],
+              [
+                158.0,
+                46.0
+              ]
+            ]
+          ]
+        },
+        "attestations": [
+          "eyJhbGciOiJFUzI1NiIsImtpZCI6ImVzLXRlc3QtMSIsInR5cCI6InNpZ25wZGYtcGhvbmUrand0In0.eyJhdWQiOiJzaWducGRmLWNsaS1kZXYiLCJjaGFubmVsIjoic21zIiwiZXhwIjoxNzk3MzY5ODAzLCJpYXQiOjE3OTczNjkyMDMsImlzcyI6Imh0dHBzOi8vaXNzdWVyLnRlc3QiLCJqdGkiOiJkZW1vLWI3MDk4ZTA5NmIwMmRjYjQiLCJub25jZSI6ImI3MDk4ZTA5NmIwMmRjYjQ4ODZkYjQ2NWJlZGIwNWQwZDY1YzE2OTk2NWZmYmRjMDViZTIyNWI3ZmQ2YzY2MjAiLCJwaG9uZV9jb21taXRtZW50IjoiWUNhUnd6cmFBZmVHdWhKT3JHQzk0LVRZWW40anVuNlR1TUZucHFLN2ljYyIsInBob25lX2hpbnQiOiI0NyJ9.Y0HiAaZ8P_2fNzWRXg9mxtmiKpEaAIRcqAmi7puaX7zIIk133Gv1KfxsGFrCrdXcZV_EQY8FM3aYWE3ty_UX9g"
+        ]
+      }
+    ],
+    "audit_log": [
+      {
+        "seq": 0,
+        "action": "prepared",
+        "actor_fingerprint": "65767a09c9122bd9c84f48365af5c4db52f5fb29e61c1d74d37840c5b1bb9fd1",
+        "actor_name": "alice@example.com",
+        "at": "2026-12-15T21:13:28.7351936Z",
+        "details": "prepared 'Mutual NDA' for 2 signer(s); preparer verified as alice@example.com via https://issuer.test",
+        "prev_hash": "GENESIS",
+        "entry_hash": "e53b43a0be7e9c37b9e6efedf36b13aa7b4cc60d0c475f7f97d28b15973df78f",
+        "signature": "MEUCIGBR8f9EI+LeHKljV5+ngLNBGjGNcsi0Bt7gj1r7tbMWAiEA76s2Ss1DiKEvvJWMX0PIoMSxDwnsJDydFWBocSpJ29A="
+      },
+      {
+        "seq": 1,
+        "action": "signed",
+        "actor_fingerprint": "44ecd0976a16e6d7fc0267e6239dfe589073ebacb480125c94d40f20d4dbe601",
+        "actor_name": "alice@example.com",
+        "at": "2026-12-15T21:13:28Z",
+        "details": "alice@example.com signed (revision 0); verified as alice@example.com via https://issuer.test",
+        "prev_hash": "e53b43a0be7e9c37b9e6efedf36b13aa7b4cc60d0c475f7f97d28b15973df78f",
+        "entry_hash": "4fec472903ff3af973ff6fe06c23b5054df4d00a3269a59fe43830a7e56e769b",
+        "signature": "MEQCIE8J4Mw/8bmr1rOHCth5txPTkQXRmGVyB6FpUNf4WYJMAiBmkwnOwolRXwFG/q5zhoiB7q+87qa08NwTd8/Unxuz1g==",
+        "esign_consent": {
+          "version": "demo-1",
+          "lang": "en",
+          "sha256": "e353906e8ddc2b5f4fe66deb71d27527e5f3bc47012600411331c5ec0073d145",
+          "at": "2026-12-15T21:12:28Z"
+        }
+      },
+      {
+        "seq": 2,
+        "action": "signed",
+        "actor_fingerprint": "6f67f13832edf7a24bc2eada5a02a2ee1b01fbec24ff4ee087d8c4e57fb48368",
+        "actor_name": "bob@example.com",
+        "at": "2026-12-15T21:13:28Z",
+        "details": "bob@example.com signed (revision 1); verified as bob@example.com via https://issuer.test",
+        "prev_hash": "4fec472903ff3af973ff6fe06c23b5054df4d00a3269a59fe43830a7e56e769b",
+        "entry_hash": "49f2e15549a4eb962a0ef26827172855965994ccc68f5ccc091047476d299968",
+        "signature": "MEQCIANZlsOY1XGvsvfsjtpudAArGeAXADYi5WrWh+XLXYq8AiANVht2A9Dr7NWBU/ALMyyKr2xDwYNUQMjLw2xV1+JqNQ==",
+        "esign_consent": {
+          "version": "demo-1",
+          "lang": "fr",
+          "sha256": "ba81d328d19a9b27e28698a7046c6d152ee89c13b47c8a556e8c2efb0730ff73",
+          "ref_sha256": "e353906e8ddc2b5f4fe66deb71d27527e5f3bc47012600411331c5ec0073d145",
+          "at": "2026-12-15T21:12:28Z"
+        }
+      }
+    ],
+    "service_link": "https://sign.example.com/envelopes/demo-nda",
+    "verify_at": "verify.example.com",
+    "initials_rule": "signer-v1",
+    "stamp": {
+      "word": "Example",
+      "color": "green"
+    }
+  }
+}

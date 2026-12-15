@@ -674,7 +674,10 @@ export function formChecksView(report) {
     said.push(t("form_rules_required"));
     lines.push({ lead: t("form_rules_lead"), line: said.join(" ") });
   }
-  const prefilled = form.prefilled || [];
+  // A sender value on a field the answers hid is not in the document (the field is empty, and the
+  // line above counts it): it is not counted as filled in (Run 71 walk 3, W3).
+  const hiddenIds = new Set(hidden.map((h) => `${h.signer}\u0000${h.field}`));
+  const prefilled = (form.prefilled || []).filter((p) => !hiddenIds.has(`${p.signer}\u0000${p.field}`));
   if (prefilled.length) {
     const n = prefilled.length;
     const changed = prefilled.filter((p) => p.changed).map((p) => p.name);
