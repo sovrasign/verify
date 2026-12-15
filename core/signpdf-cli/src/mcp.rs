@@ -176,6 +176,7 @@ mod tests {
             &pdf,
             &PrepareRequest {
                 opening: None,
+                test: false,
                 title: "MCP test".into(),
                 signers: vec![SignerSpec {
                     id: "s1".into(),

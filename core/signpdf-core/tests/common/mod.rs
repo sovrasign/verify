@@ -97,6 +97,9 @@ pub fn field(id: &str, signer: &str, ty: FieldType, page: u32, y: f64) -> Field 
         length: None,
         check_message: None,
         formula: None,
+        name: None,
+        condition: None,
+        prefill: None,
     }
 }
 
@@ -154,6 +157,7 @@ pub fn prepare_request(
     );
     let req = PrepareRequest {
         opening: None,
+        test: false,
         title: "Mutual NDA".to_string(),
         signers,
         fields,

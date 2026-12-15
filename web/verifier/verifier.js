@@ -372,6 +372,7 @@ function renderRevision(s) {
   const head = el("div");
   const kindName = word("kind_", s.kind);
   head.append(el("strong", s.signer_id ? t("slot", { kind: kindName, id: s.signer_id }) : kindName));
+  if (s.test) head.append(tag(t("tag_test"), "test"));
   head.append(tag(s.valid ? t("valid") : t("not_valid"), s.valid ? "ok" : "bad"));
   if (s.identity_trust) {
     const kind = { trusted: "ok", "insecure-dev": "warn", "no-trusted-time": "warn" }[s.identity_trust] || "bad";
@@ -520,7 +521,14 @@ function renderReport(report) {
   lastError = null;
   document.getElementById("result").hidden = false;
   const verdict = document.getElementById("verdict");
-  if (report.valid) {
+  // A test signature (from a signing service's sandbox, whose provider the trust store marks as a
+  // test anchor) is said first, before anything else: such a document is never valid.
+  if (report.test) {
+    verdict.className = "verdict test";
+    verdict.replaceChildren(el("strong", t("verdict_test")));
+    verdict.append(el("div", t("test_note")));
+    verdict.append(el("div", report.integrity_ok ? t("test_intact") : t("test_broken")));
+  } else if (report.valid) {
     verdict.className = "verdict ok";
     verdict.textContent = t("verdict_valid");
   } else if (report.trusted_time_pending) {
@@ -583,6 +591,22 @@ function renderReport(report) {
   summary.append(sha);
   if (report.pades_level) {
     summary.append(el("div", t("pades", { level: report.pades_level, meaning: word("pades_", report.pades_level) }), "muted"));
+  }
+  // Smart fields (schema 16): the engine reports `form` only for an intact document, after it
+  // worked out the hidden fields again from the sealed answers (each one empty) and checked the
+  // sender's locked values. A broken rule is one of the problems below instead.
+  const form = report.form;
+  if (form && report.integrity_ok && (form.hidden.length || form.prefilled.length)) {
+    summary.append(el("div", t("form_checked")));
+    const n = form.hidden.length;
+    if (n) summary.append(el("div", n === 1 ? t("form_hidden_one") : t("form_hidden", { n }), "muted"));
+    const kept = form.prefilled.filter((p) => !p.changed);
+    if (kept.length) {
+      const names = kept.map((p) => p.name).join(", ");
+      summary.append(el("div", kept.length === 1
+        ? t("form_prefilled_one", { names })
+        : t("form_prefilled", { n: kept.length, names }), "muted"));
+    }
   }
 
   const revs = document.getElementById("revisions");

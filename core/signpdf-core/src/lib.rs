@@ -52,6 +52,7 @@ pub mod describe;
 pub mod digest;
 pub mod documents;
 pub mod error;
+pub mod form;
 pub mod formats;
 pub mod formula;
 pub mod increment;
@@ -100,6 +101,10 @@ pub use describe::{describe_signatures, SignatureCheck, SignatureDescription, Si
 pub use digest::DocumentDigests;
 #[cfg(windows)]
 pub use dpapi::DpapiKeyStore;
+pub use form::{
+    check_form, field_visibility, hidden_fields, ConditionMatch, ConditionTest, FieldCondition,
+    FieldRuleError, FormSummary, HiddenField, Prefill, PrefilledField, TestKind, Visibility,
+};
 pub use formats::{
     check_length, find_card_number, find_card_number_in_json, FieldCheck, Format, FormatError,
     LengthRule, ValueFormat, ValueFormatKind,
@@ -171,7 +176,7 @@ pub use trust::{
 // `sign_for_timestamp_increment` return only the bytes the signature appends, and the
 // `*_increment_*` timestamp steps take the document and that increment apart.
 pub use workflow::{
-    add_document_timestamp, add_validation_data, embed_document_timestamp,
+    add_document_timestamp, add_validation_data, check_smart_fields, embed_document_timestamp,
     embed_increment_signature_timestamp, embed_signature_timestamp,
     increment_signature_timestamp_digest, prepare, prepare_document_timestamp, read_envelope,
     revocation_targets, sign, sign_for_timestamp, sign_for_timestamp_increment, sign_increment,
@@ -200,9 +205,28 @@ pub use workflow::{
 /// their size, type and SHA-256 in the field's value; v14 adds the confirmed-at-opening binding
 /// ([`opening`]: a record's `binding`, the prepared `opening` terms, a slot's `pin` and
 /// `confirm_at_signing`), checks a slot's pin in both binding modes, and holds every signer
-/// revision to the increment the engine regenerates from its inputs.
+/// revision to the increment the engine regenerates from its inputs; v15 adds test documents
+/// (`test`, [`model::Envelope::test`]): prepared in a signing service's test environment, with
+/// the engine's test stamp on every page, and never valid; v16 adds smart fields ([`form`]): a
+/// field's `name`, its show/hide `condition`, which the verifier checks against the sealed
+/// answers, and a `prefill` value the preparer filled in, locked unless the signer may change it.
 /// See [`schema`] for the versions this build reads.
-pub const SCHEMA_VERSION: u32 = 14;
+pub const SCHEMA_VERSION: u32 = 16;
+
+/// The version `prepare` writes for a test document without smart fields: 15, as before smart
+/// fields, so that such documents keep the version a verifier of version 15 reads.
+pub const TEST_SCHEMA_VERSION: u32 = 15;
+
+/// The version `prepare` writes for a live (not test) document: 14, so that a verifier of
+/// version 14, which refuses newer versions, still reads every live document this build makes.
+/// Only a test document ([`model::Envelope::test`]) is written as [`TEST_SCHEMA_VERSION`] (15),
+/// which such a verifier refuses, so it never shows a test document as valid; and only a document
+/// with smart fields ([`form`]) as [`SCHEMA_VERSION`] (16), which verifiers of 14 and 15 refuse,
+/// so none of them passes a document whose rules it cannot check.
+pub const LIVE_SCHEMA_VERSION: u32 = 14;
+
+const _: () = assert!(LIVE_SCHEMA_VERSION < TEST_SCHEMA_VERSION);
+const _: () = assert!(TEST_SCHEMA_VERSION < SCHEMA_VERSION);
 
 /// Register the clock the engine reads on `wasm32-unknown-unknown`, which has none of its own
 /// (`std::time::SystemTime::now` traps there). The browser signer registers the page's

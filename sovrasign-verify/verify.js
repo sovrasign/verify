@@ -11,8 +11,9 @@
 //
 // "Check it yourself": a page of this site that holds a signed PDF (the signer's
 // Done card, the completed copy, the sender's envelope page) opens /verify/#check=<id> and hands
-// the bytes over a BroadcastChannel, which only pages of the same origin can join. Nothing is
-// uploaded; the file goes from one tab of this browser to another.
+// the bytes over a BroadcastChannel named after that id (`sovrasign-verify:<id>`, 128 random bits),
+// which only pages of the same origin that know the id can join. Nothing is uploaded; the file goes
+// from one tab of this browser to another, once.
 //
 // Ten languages: the words come from l10n/verify_<lang>.arb (i18n.js), the page's own
 // text from its data-l10n attributes; the visitor picks the language in the header.
@@ -88,7 +89,7 @@ async function loadModule() {
 async function fetchModule() {
   for (let attempt = 0; ; attempt++) {
     try {
-      const resp = await fetch("signpdf_wasm.wasm", { ...integrityFor("signpdf_wasm.wasm"), cache: attempt ? "reload" : "default" });
+      const resp = await fetch("signpdf_wasm.wasm", { ...integrityFor("signpdf_wasm.wasm"), credentials: "omit", cache: attempt ? "reload" : "default" });
       if (!resp.ok) throw new Error(`the verifier module did not load (HTTP ${resp.status})`);
       return await resp.arrayBuffer();
     } catch (e) {
@@ -598,8 +599,9 @@ function renderReport(report) {
   $("doc-title").textContent = env.title || currentName || t("doc_untitled");
   renderFacts(report);
   // The preparer's link back to the service that sent it (never part of the verdict).
-  if (report.service_link) {
-    const link = new URL(report.service_link);
+  // It comes from the PDF: a web address only (no javascript: or data:, which the CSP blocks too).
+  const link = URL.canParse?.(report.service_link || "") ? new URL(report.service_link) : null;
+  if (link && (link.protocol === "https:" || link.protocol === "http:")) {
     const open = el("p", `${t("open_in_service")} `, "muted");
     const a = el("a", link.host);
     a.href = link.href;
@@ -746,11 +748,12 @@ function receiveHandOff() {
   if (!id) return;
   history.replaceState(null, "", location.pathname + location.search);
   const note = $("handoff");
-  if (!/^[A-Za-z0-9-]{8,64}$/.test(id) || typeof BroadcastChannel !== "function") return;
+  // 128 random bits at least (32 hex digits): the id names the channel, so it must not be guessed.
+  if (!/^[A-Za-z0-9-]{32,64}$/.test(id) || typeof BroadcastChannel !== "function") return;
   note.hidden = false;
   handOffNote = () => t("handoff_getting");
   note.textContent = handOffNote();
-  const channel = new BroadcastChannel(CHANNEL);
+  const channel = new BroadcastChannel(`${CHANNEL}:${id}`);
   let got = false;
   let asks = 0;
   const ask = () => {

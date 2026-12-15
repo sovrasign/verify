@@ -24,7 +24,7 @@ use signpdf_core::pades::{self, EmbeddedFile};
 use signpdf_core::workflow::{testing::sign_malicious, ENVELOPE_NAME};
 use signpdf_core::{
     container, prepare, read_envelope, sign, verify, FieldType, Level, SigningOrder,
-    TimestampPolicy, TrustStore, SCHEMA_VERSION,
+    TimestampPolicy, TrustStore, LIVE_SCHEMA_VERSION,
 };
 
 fn attack_root() -> PathBuf {
@@ -487,8 +487,8 @@ fn write_attack_vectors() {
         let e = judge(v, pdf, &trust);
         match v.name {
             "hostile-deep-nesting" => assert_eq!(e.schema_version, 0),
-            "schema-downgrade" => assert_eq!(e.schema_version, SCHEMA_VERSION - 1),
-            _ => assert_eq!(e.schema_version, SCHEMA_VERSION, "{}", v.name),
+            "schema-downgrade" => assert_eq!(e.schema_version, LIVE_SCHEMA_VERSION - 1),
+            _ => assert_eq!(e.schema_version, LIVE_SCHEMA_VERSION, "{}", v.name),
         }
         let mut json = serde_json::to_string_pretty(&e).unwrap();
         json.push('\n');

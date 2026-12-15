@@ -1,0 +1,105 @@
+{
+  "issuers": [
+    {
+      "issuer": "https://issuer.test",
+      "name": "SignPDF test issuer (corpus)",
+      "keys": [
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "WBFCbo6oxOaBSAq4pbtVaX8EniRCjDIRYuLR796jsTE",
+          "y": "SeLw9yOw2urTp8V7SArt9Ds5WQrdkz9mBDVzhEPFOcw"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "7TnAorYqCd-YrQ167SFo9R9JSqdxwvNBPD3ccuQi3zU",
+          "y": "Qr1Ywp5NbAgu7bMIhzd6BKquRJ5oH0n_Ca0aLJFyQyQ"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "7INji_jAO3pJf7XlRN6aR_LSQHfjBGkCHFdQ2E3acLQ",
+          "y": "JoYfE6qNW7s7CTfvkPOqFhvBq8DS6NNPS5iB83o9y-c"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "GM_69BeoU2UijlfVScIHbzrUpNtoR2j-fHL_o4zrMy0",
+          "y": "MRdwM3r_B3cn9i3mKpA3SoMsby3lT_QpzSJOYlIKsGg"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "aGz9nK5x6ETwBkwBQIVSFR-zrRYRMb8zf6p161FcGqU",
+          "y": "zYB-iJ59OPiYpF7yBq52CueUagYHGT3QmDRpBdSu54w"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "ilPXANf9m57Oyew5Mb-n51FC4d6jrSaTXBFKeY1SCLY",
+          "y": "R4dTXQWWTPLWGZbDQ-iiM_S3bTM5RO1Ex9rIiH6-NKc"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "p7z0CzPOCj7dzph2Jlm7yr-EfIr_15hfUGii2LnuwF8",
+          "y": "dD-4IJZK6dtYPqvjB77oHPX0EP50U8dqSwrL9RQfz_U"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "wOXOdIN1KOlBFJfWhNN1qTFxgYdC6h98-703wyKpoSY",
+          "y": "sVgM5Ti1D8dn53No7PD73OZM6a7CWyJZlii_KSfgP4s"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "aVbCM--ZpOmYex3-t5QDFS6UrvaXtXSBr3z9lkGAQv4",
+          "y": "MsaHk3fNPAaty1t7dTB-yW1CBvdY89AU06NbsqxVlY0"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "cALSZRrM_aJLRkneBsv912buAP5_lYSQbmVheEk8tbM",
+          "y": "WGu2Oq4ka1tiqjF8gv4w6nDKzVVWShnP_SeD9AoE6Qw"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "IyR_m_IPbI2nsniyttI7UNNp2IS8uCMYoGrbBkPoU1c",
+          "y": "3_7AROo3Q5tpoltimDO2U6byYe_MXPFEhbp9Mxa4DDA"
+        }
+      ],
+      "audiences": [
+        "signpdf-cli-dev"
+      ]
+    }
+  ],
+  "tsa_anchors": [
+    "MIIBujCCAWCgAwIBAgIBATAKBggqhkjOPQQDAjA0MRYwFAYDVQQKDA1TaWduUERGIFRlc3RzMRowGAYDVQQDDBFTaWduUERGIERlbW8gUm9vdDAeFw0yNjEyMTQwNTU5NThaFw0zNjEyMTEwNTU5NThaMDQxFjAUBgNVBAoMDVNpZ25QREYgVGVzdHMxGjAYBgNVBAMMEVNpZ25QREYgRGVtbyBSb290MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAElbB3KO5+CA2w2uBOI51lCGdfYQA5JdGX3NMKOJr2W9Fk5co7PrvwH2DVOoqqcrb1QprjTeT+tFJAFm+Ovc7heqNjMGEwHQYDVR0OBBYEFPQYVZqKIMzdtFjjCtOjCgVz0LddMB8GA1UdIwQYMBaAFPQYVZqKIMzdtFjjCtOjCgVz0LddMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMAoGCCqGSM49BAMCA0gAMEUCIDjm9ycl0YPwrU08jPIMPYgRc7Zp7EbLGhHGilpXSCNiAiEAud5hamrANr51mE7Z5gFT1/hkzD+M4S4895w7dY7YdgU="
+  ],
+  "allow_insecure_dev_issuer": false
+}
