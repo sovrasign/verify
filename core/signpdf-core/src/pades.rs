@@ -1526,6 +1526,115 @@ pub fn stamp_document_id_with(pdf: &[u8], design: &StampDesign) -> Result<Vec<u8
     Ok(out.appended_to(pdf))
 }
 
+/// Draw the test stamp ([`TEST_STAMP_TEXT`]) on every page of `pdf`, in one incremental update:
+/// one read-only `/Stamp` annotation named [`TEST_STAMP_NAME`] per page, placed where the page
+/// draws nothing and clear of `keep_clear` (`(page index, [x1, y1, x2, y2])`, the envelope's
+/// fields) and of the page's annotations (on the first page, the document-ID stamp). Used by
+/// `prepare` for a test document; the verifier requires exactly one on every page of one.
+pub fn stamp_test_pages(pdf: &[u8], keep_clear: &[(u32, [f32; 4])]) -> Result<Vec<u8>> {
+    if !pdf.starts_with(b"%PDF-") {
+        return Err(pades("input is not a PDF"));
+    }
+    let doc = load_for_inspection(pdf, ImageBytes::Drop)
+        .map_err(|e| pades(format!("cannot parse PDF: {e}")))?;
+    let root_id = doc
+        .trailer
+        .get(b"Root")
+        .and_then(|o| o.as_reference())
+        .map_err(|e| pades(format!("trailer has no /Root: {e}")))?;
+    let pages = doc.get_pages();
+    if pages.is_empty() {
+        return Err(pades("document has no pages"));
+    }
+    let stamp = test_stamp();
+    let (box_w, box_h) = (stamp.w, stamp.h);
+
+    let mut next_id = first_free_number(&doc);
+    let mut alloc = || {
+        let id = next_id;
+        next_id += 1;
+        (id, 0u16)
+    };
+    let font_id = alloc();
+    let mut out = Increment::after(pdf, 0);
+    let mut xref: Vec<(ObjectId, usize)> = Vec::new();
+
+    for (index, page_id) in pages.values().copied().enumerate() {
+        let media = page_media_box(&doc, page_id);
+        let mut page = doc
+            .get_object(page_id)
+            .and_then(|o| o.as_dict())
+            .map_err(|e| pades(format!("bad page object: {e}")))?
+            .clone();
+        let annot_id = alloc();
+        let ap_id = alloc();
+        let visible = page_crop_box(&doc, page_id, media);
+        let mut taken = crate::placement::painted_boxes(&doc, page_id);
+        if let Some(taken) = taken.as_mut() {
+            taken.extend(
+                keep_clear
+                    .iter()
+                    .filter(|(p, _)| *p as usize == index)
+                    .map(|(_, r)| *r),
+            );
+            taken.extend(page_annotation_rects(&doc, &page));
+        }
+        let (x0, y0) = match taken {
+            Some(taken) => crate::placement::stamp_spot(visible, box_w, box_h, &taken),
+            // The document-ID stamp's fallback is the bottom left corner: take the top left.
+            None => (media[0] + 18.0, media[3] - 18.0 - box_h),
+        };
+        let annot_body = format!(
+            "<< /Type /Annot /Subtype /Stamp /Rect [{} {} {} {}] /F 196 /P {} 0 R \
+             /Name /{TEST_STAMP_NAME} /T (Test document) /Contents ({}) /AP << /N {} 0 R >> >>",
+            fmt_num(x0),
+            fmt_num(y0),
+            fmt_num(x0 + box_w),
+            fmt_num(y0 + box_h),
+            page_id.0,
+            esc_pdf_str(&stamp.text),
+            ap_id.0,
+        );
+        write_indirect(&mut out, &mut xref, annot_id, annot_body.as_bytes());
+        write_form_xobject(
+            &mut out,
+            &mut xref,
+            ap_id,
+            font_id,
+            box_w,
+            box_h,
+            &stamp.content,
+        );
+        let mut annots: Vec<Object> = match page.get(b"Annots") {
+            Ok(Object::Array(a)) => a.clone(),
+            Ok(Object::Reference(r)) => doc
+                .get_object(*r)
+                .and_then(|o| o.as_array())
+                .cloned()
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        annots.push(Object::Reference(annot_id));
+        page.set("Annots".as_bytes().to_vec(), Object::Array(annots));
+        let mut page_body = Vec::new();
+        write_object(&mut page_body, &Object::Dictionary(page));
+        write_indirect(&mut out, &mut xref, page_id, &page_body);
+    }
+    write_indirect(&mut out, &mut xref, font_id, HELV_FONT_BODY);
+
+    let prev_startxref = find_last_startxref(pdf)?;
+    finish_increment(
+        &mut out,
+        &mut xref,
+        next_id,
+        root_id,
+        prev_startxref,
+        &doc.trailer,
+    );
+    drop(doc);
+    Ok(out.appended_to(pdf))
+}
+
 /// The document-id stamp: its text, its natural size and its content stream.
 struct DocumentIdStamp {
     text: String,
@@ -1542,7 +1651,35 @@ struct DocumentIdStamp {
 /// fixed palette ([`stamp_palette`]); yellow draws what every stamp before envelope schema
 /// version 10 drew.
 fn document_id_stamp(lines: &[String], color: StampColor, look: StampLook) -> DocumentIdStamp {
-    let (fill, border) = stamp_palette(color);
+    draw_stamp(lines, stamp_palette(color), look)
+}
+
+/// The text of the test stamp ([`stamp_test_pages`]), drawn on every page of a test document
+/// (envelope schema version 15, [`crate::model::Envelope::test`]). Fixed: the verifier checks it.
+pub const TEST_STAMP_TEXT: &str = "TEST - not a legal signature";
+
+/// The annotation name (`/Name`) of the test stamp.
+pub const TEST_STAMP_NAME: &str = "SignPDFTest";
+
+/// The fill and border of the test stamp: light red with a dark red border, kept apart from the
+/// document-ID stamp's palette ([`stamp_palette`]). The dark grey text reads at about 12:1 on it.
+const TEST_STAMP_PALETTE: (&str, &str) = ("1 0.88 0.88", "0.7 0.1 0.1");
+
+/// What the engine draws for the test stamp: one measured line of [`TEST_STAMP_TEXT`].
+fn test_stamp() -> DocumentIdStamp {
+    draw_stamp(
+        &[TEST_STAMP_TEXT.to_string()],
+        TEST_STAMP_PALETTE,
+        StampLook::Measured,
+    )
+}
+
+/// A stamp's box and lines in the given fill and border colours.
+fn draw_stamp(
+    lines: &[String],
+    (fill, border): (&'static str, &'static str),
+    look: StampLook,
+) -> DocumentIdStamp {
     let font_size = 8.0_f32;
     let pad = 4.0_f32;
     let rows: Vec<String> = lines.iter().map(|l| ascii_caption(l, 64)).collect();
@@ -4377,6 +4514,25 @@ pub fn check_document_id_stamp_with(
         Vec::new()
     } else {
         vec!["the document-id stamp is not the one the engine draws".to_string()]
+    }
+}
+
+/// Check a test stamp a preparer's increment added ([`stamp_test_pages`]): it shows
+/// [`TEST_STAMP_TEXT`], as the engine draws it, at its natural size. Its position is not checked.
+pub fn check_test_stamp(a: &AddedAnnotation) -> Vec<String> {
+    let stamp = test_stamp();
+    let (w, h) = (a.rect[2] - a.rect[0], a.rect[3] - a.rect[1]);
+    let ok = a.flags == Some(196)
+        && a.contents.as_deref() == Some(stamp.text.as_str())
+        && (w - stamp.w).abs() < 0.01
+        && (h - stamp.h).abs() < 0.01
+        && a.appearance.as_ref().is_some_and(|ap| {
+            same_box(ap.bbox, stamp.w, stamp.h) && ap.content == stamp.content.as_bytes()
+        });
+    if ok {
+        Vec::new()
+    } else {
+        vec!["the test stamp is not the one the engine draws".to_string()]
     }
 }
 

@@ -207,9 +207,19 @@ export function methodText(basis, trust) {
   }
 }
 
-/** The headline for a report: {kind: ok | warn | bad | info, title, line, links?}. */
+/**
+ * The headline for a report: {kind: ok | warn | bad | info, title, line, links?}.
+ *
+ * A test document (the engine's `test: true`: signed in a test environment, never valid) says
+ * so first, whatever else the report holds (Run 69b N1, DEV3 C): not "not every identity is
+ * confirmed", which blames the trust list. Amber when it is intact, red when it also failed.
+ */
 export function verdict(report) {
-  if (report.valid) return { kind: "ok", title: t("v_valid_title"), line: t("v_valid_line") };
+  if (report.test) {
+    const intact = report.integrity_ok;
+    return { kind: intact ? "warn" : "bad", title: t("v_test_title"), line: t(intact ? "v_test_line" : "v_test_changed_line") };
+  }
+  if (report.valid)return { kind: "ok", title: t("v_valid_title"), line: t("v_valid_line") };
   if (report.trusted_time_pending) return { kind: "warn", title: t("v_pending_title"), line: t("v_pending_line") };
   if (report.integrity_ok) return { kind: "warn", title: t("v_intact_title"), line: t("v_intact_line") };
   return { kind: "bad", title: t("v_bad_title"), line: t("v_bad_line") };

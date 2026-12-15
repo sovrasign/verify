@@ -16,7 +16,7 @@
 //! incremental update. Identities are re-validated offline and anchored in the verifier's
 //! [`TrustStore`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +30,7 @@ use crate::dates;
 use crate::digest::DocumentDigests;
 use crate::documents;
 use crate::error::{Result, SignPdfError};
+use crate::form;
 use crate::formats::FieldCheck;
 use crate::formula;
 use crate::initials::{self, InitialsRule};
@@ -53,7 +54,7 @@ use crate::pades::{
 use crate::schema;
 use crate::trust::{IdentityCheck, IdentityTrust, SigningTimeEvidence, TrustStore};
 use crate::util::{now_rfc3339, now_unix, rfc3339_from_unix, try_now_unix, unix_from_rfc3339};
-use crate::SCHEMA_VERSION;
+use crate::{LIVE_SCHEMA_VERSION, SCHEMA_VERSION, TEST_SCHEMA_VERSION};
 
 /// File name of the embedded workflow envelope inside the PDF.
 pub const ENVELOPE_NAME: &str = "signpdf-envelope.json";
@@ -130,6 +131,12 @@ pub struct PrepareRequest {
     /// providers' clients. Part of the prepared terms ([`Envelope::opening`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening: Option<crate::opening::OpeningTerms>,
+    /// Prepare a **test document** ([`Envelope::test`], envelope schema version 15): every page
+    /// gets the engine's test stamp ("TEST - not a legal signature", [`pades::stamp_test_pages`]),
+    /// and every verifier reports the document as a test, never valid. For a signing service's
+    /// test environment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test: bool,
 }
 
 /// A request to sign (or decline) a document.
@@ -319,6 +326,10 @@ pub struct SignatureStatus {
     /// falls short of the slot: [`IdentityTrust`]), when it was checked.
     #[serde(default)]
     pub identity_trust: String,
+    /// The identity comes from a test anchor ([`crate::trust::TrustStore::test_issuers`]): a test signature, never a
+    /// legal one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test: bool,
     /// Short, human-comparable verification code (first 8 hex of the signer fingerprint). Matches
     /// the `Sig <code>` printed in the visible signature appearance, so a viewer can confirm the
     /// chrome they see corresponds to a cryptographically verified signature.
@@ -456,6 +467,12 @@ pub struct VerificationReport {
     /// yet" rather than "not trusted".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trusted_time_pending: bool,
+    /// A signature comes from a **test anchor** ([`crate::trust::TrustStore::test_issuers`]), such as a signing
+    /// service's sandbox: "Test document: not a legal signature". Hosts say this first. The
+    /// document is then never [`VerificationReport::valid`]; `integrity_ok` still says whether it
+    /// is intact.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test: bool,
     /// Total length of the verified document, in bytes.
     pub original_len: usize,
     /// SHA-256 (hex) of the verified document.
@@ -505,6 +522,11 @@ pub struct VerificationReport {
     /// trust list or is the engine's built-in one, and the time its end dates were judged at.
     #[serde(default)]
     pub algorithm_policy: AlgorithmPolicyStatus,
+    /// From envelope schema version 16, when the document has conditions or prefilled values and
+    /// is intact: the fields the signers' answers hid (each one checked empty) and the values the
+    /// preparer filled in (locked ones checked unchanged), for "Form rules checked".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<form::FormSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub envelope: Option<Envelope>,
 }
@@ -885,6 +907,15 @@ fn check_prepared_terms(
         terms.signing_order,
     )
     .map_err(|e| format!("{e} ({})", e.code))?;
+    // Smart fields (version 16): names, conditions over the same or earlier signers' answers
+    // without loops (formulas included), prefilled values the fields take.
+    form::check_form(
+        terms.fields,
+        |id| terms.signers.iter().find(|s| s.0 == id).map(|s| s.1),
+        terms.signing_order,
+        prefill_fits,
+    )
+    .map_err(|e| format!("{e} ({})", e.code))?;
     if let Some(link) = terms.service_link {
         check_service_link(link)?;
     }
@@ -1126,7 +1157,16 @@ fn prepare_inner(
 
     let now = now_rfc3339();
     let mut envelope = Envelope {
-        schema_version: SCHEMA_VERSION,
+        // A live document keeps version 14, byte for byte what earlier builds wrote; only a test
+        // document needs version 15, and only a document with smart fields version 16
+        // ([`LIVE_SCHEMA_VERSION`]), which older verifiers refuse rather than misread.
+        schema_version: if request.fields.iter().any(form::uses_smart_fields) {
+            SCHEMA_VERSION
+        } else if request.test {
+            TEST_SCHEMA_VERSION
+        } else {
+            LIVE_SCHEMA_VERSION
+        },
         envelope_id: crypto::random_id(),
         title: request.title.clone(),
         created_by: identity.email.clone(),
@@ -1147,11 +1187,12 @@ fn prepare_inner(
         audit_log: Vec::new(),
         service_link: request.service_link.clone(),
         verify_at: request.verify_at.clone(),
-        // Every envelope this build prepares is of SCHEMA_VERSION (12): the signers choose their
-        // initials.
+        // Every envelope this build prepares is of version 14 or 15: the signers choose their
+        // initials (`signer-v1`, from version 12).
         initials_rule: Some(InitialsRule::SignerV1),
         stamp: request.stamp.clone(),
         opening: request.opening.clone(),
+        test: request.test,
     };
     tamper(&mut envelope);
 
@@ -1196,6 +1237,18 @@ fn prepare_inner(
         },
     )
     .map_err(|e| SignPdfError::Workflow(format!("stamping document id failed: {e}")))?;
+    // A test document carries the test stamp on every page, in the same preparer revision.
+    let stamped = if envelope.test {
+        let fields: Vec<(u32, [f32; 4])> = envelope
+            .fields
+            .iter()
+            .map(|f| (f.page, field_rect(f)))
+            .collect();
+        pades::stamp_test_pages(&stamped, &fields)
+            .map_err(|e| SignPdfError::Workflow(format!("stamping the test stamp failed: {e}")))?
+    } else {
+        stamped
+    };
     let product = product_name(&envelope);
     let opts = SignOptions {
         appearance: SignAppearance {
@@ -2118,6 +2171,16 @@ fn fill_signer_fields(
         });
     }
     let attached = apply_attachments(env, signer_id, &request.attachments)?;
+    // What the signer answered themselves: a value, or files.
+    let given: BTreeSet<String> = request
+        .field_values
+        .iter()
+        .map(|(id, _)| id.clone())
+        .chain(request.attachments.iter().map(|a| a.field_id.clone()))
+        .collect();
+    // Values the preparer filled in (version 16): locked ones as they are, editable ones unless
+    // the signer answered.
+    apply_prefills(env, signer_id, &given)?;
     // Every captioned checkbox and radio option of this signer gets an explicit answer, so
     // a box left unticked is recorded, and drawn, as unticked.
     for f in env
@@ -2127,35 +2190,134 @@ fn fill_signer_fields(
     {
         f.value.get_or_insert_with(|| "false".to_string());
     }
+    // The signature and initials stamps (from the verified identity, when signing).
+    stamp(env)?;
+    // This signer's formula fields, computed from the values now in the envelope (theirs and
+    // earlier signers'), in the order the formulas read each other; and, from version 16, the
+    // fields their conditions hide, which keep no value.
+    let hidden = settle_signer_fields(env, signer_id)?;
+    if let Some(id) = given.iter().find(|id| hidden.contains(*id)) {
+        return Err(SignPdfError::Workflow(format!(
+            "field {id} is hidden by its condition, so it takes no value or file: leave it out ({})",
+            form::CODE_HIDDEN_VALUE
+        )));
+    }
     // Date fields left empty, and the date-signed ones, get the signer's local date: the
     // device clock moved by the UTC offset the host reported (the UTC date without one).
     let today = dates::local_date(now, request.utc_offset_minutes.unwrap_or(0))
         .unwrap_or_else(|| now.get(..10).unwrap_or(now).to_string());
-    for f in env
-        .fields
-        .iter_mut()
-        .filter(|f| f.assigned_signer == signer_id && f.field_type == FieldType::Date)
-    {
+    for f in env.fields.iter_mut().filter(|f| {
+        f.assigned_signer == signer_id && f.field_type == FieldType::Date && !hidden.contains(&f.id)
+    }) {
         if f.signing_date || f.value.as_deref().unwrap_or("").is_empty() {
             f.value = Some(today.clone());
         }
     }
-    // The signature and initials stamps (from the verified identity, when signing).
-    stamp(env)?;
-    // This signer's formula fields, computed from the values now in the envelope (theirs and
-    // earlier signers'), in the order the formulas read each other.
-    let computed = formula::compute_formula_fields(&env.fields, &BTreeMap::new(), |f| {
-        f.assigned_signer == signer_id
-    })
-    .map_err(|e| SignPdfError::Workflow(format!("{e} ({})", e.code)))?;
-    for f in env.fields.iter_mut() {
-        if let Some(v) = computed.get(&f.id) {
-            f.value = Some(v.clone());
+    // Required fields, and one choice at most per radio group.
+    check_signer_fields(env, signer_id, &hidden).map_err(SignPdfError::Workflow)?;
+    Ok(attached)
+}
+
+/// Write the values the preparer filled in for signer `signer_id` ([`form::Prefill`]): a locked
+/// value always (refusing another one the signer gave), an editable one when the signer gave none
+/// (`given`). A radio group's prefilled option selects it, and locked, keeps the others unselected.
+fn apply_prefills(env: &mut Envelope, signer_id: &str, given: &BTreeSet<String>) -> Result<()> {
+    let prefilled: Vec<(String, FieldType, Option<String>, form::Prefill)> = env
+        .fields
+        .iter()
+        .filter(|f| f.assigned_signer == signer_id)
+        .filter_map(|f| {
+            f.prefill
+                .clone()
+                .map(|p| (f.id.clone(), f.field_type, f.group.clone(), p))
+        })
+        .collect();
+    let locked = |id: &str| {
+        SignPdfError::Workflow(format!(
+            "field {id} holds a value the sender filled in, which the signer cannot change ({})",
+            form::CODE_PREFILL_LOCKED
+        ))
+    };
+    for (id, field_type, group, p) in prefilled {
+        if field_type == FieldType::Radio {
+            let options: Vec<String> = env
+                .fields
+                .iter()
+                .filter(|o| o.field_type == FieldType::Radio && o.group == group)
+                .map(|o| o.id.clone())
+                .collect();
+            let answered = options.iter().any(|o| given.contains(o));
+            if p.signer_can_change && answered {
+                continue;
+            }
+            for f in env.fields.iter_mut().filter(|o| options.contains(&o.id)) {
+                let want = if f.id == id { "true" } else { "false" };
+                if !p.signer_can_change && given.contains(&f.id) && f.value.as_deref() != Some(want)
+                {
+                    return Err(locked(&f.id));
+                }
+                f.value = Some(want.to_string());
+            }
+            continue;
+        }
+        let Some(f) = env.fields.iter_mut().find(|f| f.id == id) else {
+            continue;
+        };
+        if !p.signer_can_change {
+            if given.contains(&id) && f.value.as_deref() != Some(p.value.as_str()) {
+                return Err(locked(&id));
+            }
+            f.value = Some(p.value.clone());
+        } else if !given.contains(&id) {
+            f.value = Some(p.value.clone());
         }
     }
-    // Required fields, and one choice at most per radio group.
-    check_signer_fields(env, signer_id).map_err(SignPdfError::Workflow)?;
-    Ok(attached)
+    Ok(())
+}
+
+/// Settle the fields of signer `signer_id` once their answers are in: compute their formulas and
+/// hide the fields whose conditions do not hold ([`form::hidden_fields`]), which then keep no
+/// value, until both agree (a formula reading a hidden field reads it empty; a condition reading
+/// a formula reads its value). Returns the hidden fields of the envelope.
+fn settle_signer_fields(env: &mut Envelope, signer_id: &str) -> Result<BTreeSet<String>> {
+    let answers: BTreeMap<String, Option<String>> = env
+        .fields
+        .iter()
+        .filter(|f| f.assigned_signer == signer_id && f.field_type != FieldType::Formula)
+        .map(|f| (f.id.clone(), f.value.clone()))
+        .collect();
+    let mut settled: Option<BTreeSet<String>> = None;
+    for _ in 0..env.fields.len() + 2 {
+        let hidden = form::hidden_fields(&env.fields, &|f: &Field| f.value.clone());
+        if settled.as_ref() == Some(&hidden) {
+            return Ok(hidden);
+        }
+        for f in env.fields.iter_mut() {
+            if let Some(answer) = answers.get(&f.id) {
+                f.value = if hidden.contains(&f.id) {
+                    None
+                } else {
+                    answer.clone()
+                };
+            } else if f.assigned_signer == signer_id && f.field_type == FieldType::Formula {
+                f.value = None;
+            }
+        }
+        let computed = formula::compute_formula_fields(&env.fields, &BTreeMap::new(), |f| {
+            f.assigned_signer == signer_id && !hidden.contains(&f.id)
+        })
+        .map_err(|e| SignPdfError::Workflow(format!("{e} ({})", e.code)))?;
+        for f in env.fields.iter_mut() {
+            if let Some(v) = computed.get(&f.id) {
+                f.value = Some(v.clone());
+            }
+        }
+        settled = Some(hidden);
+    }
+    Err(SignPdfError::Workflow(format!(
+        "the conditions and formulas of signer {signer_id}'s fields do not settle ({})",
+        crate::conditions::CODE_LOOP
+    )))
 }
 
 // --- verify --------------------------------------------------------------------------------
@@ -2388,7 +2550,7 @@ fn verify_inner(
             ),
         );
         report.envelope = final_env.ok();
-        return Ok(finish(report));
+        return Ok(finish(report, trust));
     }
     for (i, s) in sigs.iter().enumerate() {
         if let Some(e) = &s.structure_error {
@@ -2499,7 +2661,7 @@ fn verify_inner(
     if !report.integrity_ok {
         // Without sound signatures the revision chain cannot be trusted; stop here.
         report.envelope = final_env.ok();
-        return Ok(finish(report));
+        return Ok(finish(report, trust));
     }
     let final_env = final_env?;
 
@@ -2613,7 +2775,7 @@ fn verify_inner(
                     .revision(revisions.len() as u32),
                 );
                 report.envelope = Some(final_env);
-                return Ok(finish(report));
+                return Ok(finish(report, trust));
             }
         }
     }
@@ -2776,9 +2938,10 @@ fn verify_inner(
     report.declined = final_env.is_declined();
     if report.integrity_ok {
         report.pades_level = pades_level(&report, &ends, dss_spans_trusted).into();
+        report.form = form_summary(&final_env);
     }
     report.envelope = Some(final_env);
-    Ok(finish(report))
+    Ok(finish(report, trust))
 }
 
 /// Check document timestamp `j` of `scan`, which ends the increments starting at `start`: they
@@ -2997,8 +3160,47 @@ fn revision_name(status: &SignatureStatus) -> String {
 }
 
 /// Derive the headline verdict.
-fn finish(mut report: VerificationReport) -> VerificationReport {
+fn finish(mut report: VerificationReport, trust: &TrustStore) -> VerificationReport {
     report.valid = report.integrity_ok && report.identities_trusted;
+    // A signature from a test anchor (a signing service's sandbox provider) is a test signature:
+    // said first, and never valid, whatever else holds. Its integrity is still checked and shown.
+    let mut tests = Vec::new();
+    for s in report
+        .preparer
+        .iter_mut()
+        .chain(report.signatures.iter_mut())
+    {
+        if !s.idp_issuer.is_empty() && trust.is_test_issuer(&s.idp_issuer) {
+            s.test = true;
+            tests.push((s.index, s.signer_id.clone()));
+        }
+    }
+    if report.test && tests.is_empty() {
+        // Prepared as a test document (its envelope or a test stamp), by a real issuer.
+        if let Some(p) = report.preparer.as_mut() {
+            p.test = true;
+        }
+        report.valid = false;
+        report.record(Finding::new(
+            m::TEST_DOCUMENT,
+            "TEST DOCUMENT: not a legal signature; it was prepared as a test document and carries \
+             the test stamp",
+        ));
+    } else if !tests.is_empty() {
+        report.test = true;
+        report.valid = false;
+        let (index, signer) = tests.swap_remove(0);
+        let mut f = Finding::new(
+            m::TEST_DOCUMENT,
+            "TEST DOCUMENT: not a legal signature; it was signed with a test identity provider \
+             (a signing service's test environment)",
+        )
+        .revision(index);
+        if !signer.is_empty() {
+            f = f.signer(signer);
+        }
+        report.record(f);
+    }
     if report.integrity_ok && !report.identities_trusted {
         let untrusted: Vec<IdentityTrust> = report
             .preparer
@@ -3107,6 +3309,8 @@ fn check_preparer_revision(
             Ok(audit) => {
                 problems.extend(coded(m::FORBIDDEN_CHANGE, audit.violations));
                 let mut widgets = 0;
+                // Test stamps per page ([`pades::stamp_test_pages`]).
+                let mut test_stamps = vec![0u32; audit.pages as usize];
                 for a in &audit.added_annotations {
                     problems.extend(coded(
                         m::UNEXPECTED_ANNOTATION,
@@ -3145,6 +3349,26 @@ fn check_preparer_revision(
                                 ),
                             ));
                         }
+                        ("Stamp", _)
+                            if a.is_new_object
+                                && a.name.as_deref() == Some(pades::TEST_STAMP_NAME) =>
+                        {
+                            // A test stamp makes the document a test one, whatever the envelope
+                            // says: it never makes one valid.
+                            report.test = true;
+                            if let Some(n) = test_stamps.get_mut(a.page_index as usize) {
+                                *n += 1;
+                            }
+                            if !env.test {
+                                problems.push(Finding::new(
+                                    m::UNEXPECTED_ANNOTATION,
+                                    "the preparer revision added a test stamp to a document not \
+                                     prepared as a test",
+                                ));
+                            }
+                            problems
+                                .extend(coded(m::TEST_STAMP_MISMATCH, pades::check_test_stamp(a)));
+                        }
                         _ => problems.push(Finding::new(
                             m::UNEXPECTED_ANNOTATION,
                             format!(
@@ -3152,6 +3376,15 @@ fn check_preparer_revision(
                                 a.subtype
                             ),
                         )),
+                    }
+                }
+                if env.test {
+                    report.test = true;
+                    if test_stamps.iter().any(|n| *n != 1) {
+                        problems.push(Finding::new(
+                            m::TEST_STAMP_MISMATCH,
+                            "a test document must carry exactly one test stamp on every page",
+                        ));
                     }
                 }
                 if widgets != 1 {
@@ -3761,11 +3994,13 @@ fn intent(env: &Envelope) -> serde_json::Value {
             "signing_date": f.signing_date, "number_format": f.number_format,
             "value_format": f.value_format, "length": f.length,
             "check_message": f.check_message, "formula": f.formula,
+            "name": f.name, "condition": f.condition, "prefill": f.prefill,
         })).collect::<Vec<_>>(),
         "verify_at": env.verify_at,
         "initials_rule": env.initials_rule,
         "stamp": env.stamp,
         "opening": env.opening,
+        "test": env.test,
     })
 }
 
@@ -3903,9 +4138,13 @@ fn check_transition(
         }
     }
     if rec.kind == RecordKind::Signed {
-        check_signer_formulas(cur, &rec.signer_id)
+        // From version 16: the fields the sealed answers hide are empty, and the sender's locked
+        // values are kept. Every other check then skips the hidden fields.
+        let hidden = form::hidden_fields(&cur.fields, &|f: &Field| f.value.clone());
+        check_signer_form(cur, &rec.signer_id, &hidden)?;
+        check_signer_formulas(cur, &rec.signer_id, &hidden)
             .map_err(|e| Finding::new(m::FORMULA_MISMATCH, e))?;
-        check_signer_fields(cur, &rec.signer_id)
+        check_signer_fields(cur, &rec.signer_id, &hidden)
             .map_err(|e| Finding::new(m::FIELD_VALUE_INVALID, e))?;
         check_signing_dates(cur, &rec).map_err(|e| Finding::new(m::FIELD_VALUE_INVALID, e))?;
     }
@@ -4409,6 +4648,68 @@ fn check_options(f: &Field) -> std::result::Result<(), String> {
     }
 }
 
+/// The smart-field rules a document's fields must meet before it is prepared ([`form::check_form`],
+/// with the prefilled values checked as a signer's entry would be): for an editor that checks a
+/// form as it is built. `signers` gives each signer's id and order.
+pub fn check_smart_fields(
+    fields: &[Field],
+    signers: &[(String, u32)],
+    signing_order: crate::model::SigningOrder,
+) -> std::result::Result<(), form::FieldRuleError> {
+    form::check_form(
+        fields,
+        |id| signers.iter().find(|s| s.0 == id).map(|s| s.1),
+        signing_order,
+        prefill_fits,
+    )
+}
+
+/// Whether field `f` takes `value` as a prefilled value, as the envelope stores it ([`form::Prefill`]):
+/// the value a signer's entry would be stored as, unchanged, and not empty.
+fn prefill_fits(f: &Field, value: &str) -> std::result::Result<(), String> {
+    if value.is_empty() {
+        return Err("it is empty".into());
+    }
+    match f.field_type {
+        FieldType::Checkbox if value == "true" || value == "false" => Ok(()),
+        FieldType::Checkbox => Err(format!("a checkbox takes true or false, not '{value}'")),
+        FieldType::Dropdown if is_option(f, value) => Ok(()),
+        FieldType::Dropdown => Err(format!("'{value}' is not one of its options")),
+        FieldType::Number => {
+            let format = f.number_format.clone().unwrap_or_default();
+            match format.check(value) {
+                Ok(canonical) if canonical == value => Ok(()),
+                Ok(canonical) => Err(format!("write '{canonical}', the stored form")),
+                Err(e) => Err(format!("{}: {}", e.code(), number_rule(&format))),
+            }
+        }
+        FieldType::Text | FieldType::Multiline => {
+            let canonical = checked_text(f, value).map_err(|e| match e {
+                SignPdfError::Workflow(m) => m,
+                other => other.to_string(),
+            })?;
+            if canonical != value {
+                // The value is not repeated: it may be an identifier drawn masked.
+                return Err("it is not written in the stored form of its format".into());
+            }
+            if f.field_type == FieldType::Multiline {
+                if value.contains('\r') || value.chars().count() > pades::MAX_MULTILINE_CHARS {
+                    return Err(format!(
+                        "it holds a carriage return or more than {} characters",
+                        pades::MAX_MULTILINE_CHARS
+                    ));
+                }
+                let drawn = f.check().map(|c| c.display(value)).unwrap_or_default();
+                if pades::layout_multiline(&drawn, f.rect.w as f32, f.rect.h as f32).is_none() {
+                    return Err("it does not fit in the field".into());
+                }
+            }
+            Ok(())
+        }
+        _ => Err("the field takes no prefilled value".into()),
+    }
+}
+
 /// Whether `value` is one of the choices of dropdown `f`.
 fn is_option(f: &Field, value: &str) -> bool {
     f.options
@@ -4444,8 +4745,18 @@ fn is_selected(f: &Field) -> bool {
 /// values, at most one selected option per radio group, a dropdown value that is one of its
 /// options, and every required field answered.
 /// Enforced when signing and re-checked by the verifier, which cannot trust the signing client.
-fn check_signer_fields(env: &Envelope, signer_id: &str) -> std::result::Result<(), String> {
-    let mine = || env.fields.iter().filter(|f| f.assigned_signer == signer_id);
+fn check_signer_fields(
+    env: &Envelope,
+    signer_id: &str,
+    hidden: &BTreeSet<String>,
+) -> std::result::Result<(), String> {
+    // A field its condition hides keeps no value and is not required (checked apart, by
+    // `check_signer_form`).
+    let mine = || {
+        env.fields
+            .iter()
+            .filter(|f| f.assigned_signer == signer_id && !hidden.contains(&f.id))
+    };
     let selected_in = |group: &Option<String>| {
         mine()
             .filter(|o| o.field_type == FieldType::Radio && &o.group == group && is_selected(o))
@@ -4539,11 +4850,164 @@ fn check_signer_fields(env: &Envelope, signer_id: &str) -> std::result::Result<(
     Ok(())
 }
 
+/// What the signed revisions of `env` did with its smart fields ([`form::FormSummary`]), when it
+/// has conditions or prefilled values.
+fn form_summary(env: &Envelope) -> Option<form::FormSummary> {
+    if !env
+        .fields
+        .iter()
+        .any(|f| f.condition.is_some() || f.prefill.is_some())
+    {
+        return None;
+    }
+    let signed = |id: &str| {
+        env.signatures
+            .iter()
+            .any(|r| r.signer_id == id && r.kind == RecordKind::Signed)
+    };
+    let hidden = form::hidden_fields(&env.fields, &|f: &Field| f.value.clone());
+    let mut summary = form::FormSummary::default();
+    let mut groups_seen: BTreeSet<&str> = BTreeSet::new();
+    for f in env.fields.iter().filter(|f| signed(&f.assigned_signer)) {
+        if hidden.contains(&f.id) {
+            // A radio group once, by its name.
+            if let Some(g) = f
+                .group
+                .as_deref()
+                .filter(|_| f.field_type == FieldType::Radio)
+            {
+                if !groups_seen.insert(g) {
+                    continue;
+                }
+            }
+            if let Some(spec) = &f.condition {
+                summary.hidden.push(form::HiddenField {
+                    field: f.id.clone(),
+                    name: form::display_name(f),
+                    signer: f.assigned_signer.clone(),
+                    rule: form::describe(&env.fields, spec),
+                });
+            }
+        }
+        if let Some(p) = &f.prefill {
+            let shown = |v: Option<&str>| v.map(|v| shown_value(f, v)).unwrap_or_default();
+            let changed = if f.field_type == FieldType::Radio {
+                !is_selected(f)
+            } else {
+                f.value.as_deref() != Some(p.value.as_str())
+            };
+            summary.prefilled.push(form::PrefilledField {
+                field: f.id.clone(),
+                name: form::display_name(f),
+                signer: f.assigned_signer.clone(),
+                signer_can_change: p.signer_can_change,
+                changed: changed && !hidden.contains(&f.id),
+                sender_value: shown(Some(&p.value)),
+                value: if f.field_type == FieldType::Radio {
+                    env.fields
+                        .iter()
+                        .find(|o| {
+                            o.field_type == FieldType::Radio && o.group == f.group && is_selected(o)
+                        })
+                        .map(|o| o.label.clone().unwrap_or_default().trim().to_string())
+                        .unwrap_or_default()
+                } else {
+                    shown(f.value.as_deref())
+                },
+            });
+        }
+    }
+    Some(summary)
+}
+
+/// A field's stored value as people read it: a number or a formatted text as drawn, a checkbox as
+/// "ticked" or "not ticked", a radio option as its caption.
+pub(crate) fn shown_value(f: &Field, v: &str) -> String {
+    match f.field_type {
+        FieldType::Checkbox => if parse_choice(v) == Some(true) {
+            "ticked"
+        } else {
+            "not ticked"
+        }
+        .into(),
+        FieldType::Radio => f.label.clone().unwrap_or_default().trim().to_string(),
+        FieldType::Number | FieldType::Formula if !v.is_empty() => f
+            .number_format
+            .as_ref()
+            .map(|n| n.display(v))
+            .unwrap_or_else(|| v.to_string()),
+        FieldType::Text | FieldType::Multiline if f.value_format.is_some() && !v.is_empty() => f
+            .check()
+            .map(|c| c.display(v))
+            .unwrap_or_else(|_| v.to_string()),
+        _ => v.to_string(),
+    }
+}
+
+/// The smart-field rules of signer `signer_id`'s revision (version 16): a field its condition
+/// hides (`hidden`, worked out from the sealed answers) holds no value, and a locked value the
+/// preparer filled in is still there in a field that shows.
+fn check_signer_form(
+    env: &Envelope,
+    signer_id: &str,
+    hidden: &BTreeSet<String>,
+) -> std::result::Result<(), Finding> {
+    for f in env.fields.iter().filter(|f| f.assigned_signer == signer_id) {
+        if hidden.contains(&f.id) {
+            if f.value.is_some() {
+                return Err(Finding::new(
+                    m::CONDITION_HIDDEN_FILLED,
+                    format!(
+                        "field {} ({}) has a value, but its condition hides it",
+                        f.id,
+                        form::display_name(f)
+                    ),
+                ));
+            }
+            continue;
+        }
+        let Some(p) = f.prefill.as_ref().filter(|p| !p.signer_can_change) else {
+            continue;
+        };
+        let kept = if f.field_type == FieldType::Radio {
+            f.value.as_deref() == Some("true")
+        } else {
+            f.value.as_deref() == Some(p.value.as_str())
+        };
+        // A locked radio option keeps the group's other options unselected.
+        let group_kept = f.field_type != FieldType::Radio
+            || env
+                .fields
+                .iter()
+                .filter(|o| o.field_type == FieldType::Radio && o.group == f.group && o.id != f.id)
+                .all(|o| !is_selected(o));
+        if !kept || !group_kept {
+            return Err(Finding::new(
+                m::PREFILL_CHANGED,
+                format!(
+                    "field {} ({}) no longer holds the value the sender filled in and locked",
+                    f.id,
+                    form::display_name(f)
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The formula fields of signer `signer_id` hold what their formulas compute from the values of
 /// the revision (the signer's own and earlier signers'). The verifier does not trust the signing
 /// client's arithmetic: it computes every value again, with the same exact decimals.
-fn check_signer_formulas(env: &Envelope, signer_id: &str) -> std::result::Result<(), String> {
-    let mine = |f: &Field| f.assigned_signer == signer_id && f.field_type == FieldType::Formula;
+fn check_signer_formulas(
+    env: &Envelope,
+    signer_id: &str,
+    hidden: &BTreeSet<String>,
+) -> std::result::Result<(), String> {
+    let mine = |f: &Field| {
+        f.assigned_signer == signer_id
+            && f.field_type == FieldType::Formula
+            && !hidden.contains(&f.id)
+    };
     if !env.fields.iter().any(mine) {
         return Ok(());
     }
@@ -5828,6 +6292,7 @@ mod tests {
         };
         let env = Envelope {
             opening: None,
+            test: false,
             schema_version: SCHEMA_VERSION,
             envelope_id: "env-test".into(),
             title: "T".into(),
@@ -6162,6 +6627,9 @@ mod tests {
             length: None,
             check_message: None,
             formula: None,
+            name: None,
+            condition: None,
+            prefill: None,
         };
         // A checkbox without a caption (prepared by an older version) draws a bare X.
         assert_eq!(rendered(&f), Some(("X".into(), FieldMark::None)));
@@ -6217,6 +6685,9 @@ mod tests {
             length: None,
             check_message: None,
             formula: None,
+            name: None,
+            condition: None,
+            prefill: None,
         };
         // What this version writes for the value...
         assert!(contents_match(&f, Some("Jürgen Müller, Zürich")));

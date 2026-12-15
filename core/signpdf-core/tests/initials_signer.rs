@@ -61,7 +61,7 @@ fn has_code(report: &VerificationReport, code: &str) -> bool {
 fn a_prepared_envelope_lets_its_signers_choose() {
     let prepared = prepared_for("Felix Fairfax", "ffairfax@example.com");
     let env = read_envelope(&prepared).unwrap();
-    assert_eq!(env.schema_version, signpdf_core::SCHEMA_VERSION);
+    assert_eq!(env.schema_version, signpdf_core::LIVE_SCHEMA_VERSION);
     const { assert!(signpdf_core::SCHEMA_VERSION >= 12) };
     assert_eq!(env.initials_rule, Some(InitialsRule::SignerV1));
     assert!(verify(&prepared, &trust()).unwrap().valid);

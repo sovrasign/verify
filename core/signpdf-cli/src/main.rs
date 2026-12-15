@@ -25,11 +25,11 @@ use signpdf_core::{
     add_document_timestamp, add_validation_data, combine_documents, completion_certificate,
     convenience_copy_name, embed_signature_timestamp, extract_document, pades_sign,
     pades_verify_all, prepare, revocation_targets, sign_for_timestamp, sign_with,
-    signature_timestamp_digest, typed_signature, verify, AlgorithmPolicy, DateFormat, EsignConsent,
-    Field, FieldType, FormulaSpec, Identity, IdentityPolicy, InkPaths, IssuerKind, Jwks,
-    LengthRule, Level, Method, NumberFormat, NumberStyle, Policy, Rect, SignAppearance,
-    SignPdfError, SigningOrder, SourceDocument, TimestampPolicy, TrustStore, ValueFormat,
-    ValueFormatKind, VerificationReport,
+    signature_timestamp_digest, typed_signature, verify, AlgorithmPolicy, ConditionMatch,
+    ConditionTest, DateFormat, EsignConsent, Field, FieldCondition, FieldType, FormulaSpec,
+    Identity, IdentityPolicy, InkPaths, IssuerKind, Jwks, LengthRule, Level, Method, NumberFormat,
+    NumberStyle, Policy, Prefill, Rect, SignAppearance, SignPdfError, SigningOrder, SourceDocument,
+    TestKind, TimestampPolicy, TrustStore, ValueFormat, ValueFormatKind, VerificationReport,
 };
 
 /// Issuer/audience of the bundled test identity provider the reference CLI uses to simulate a
@@ -1175,6 +1175,7 @@ fn cmd_prepare(
 
     let request = PrepareRequest {
         opening: None,
+        test: false,
         title: spec.title,
         signers,
         fields: spec.fields,
@@ -1645,7 +1646,9 @@ fn timestamp_line(ts: &signpdf_core::TimestampStatus) -> String {
 fn print_report(report: &VerificationReport) {
     println!(
         "Verification: {}",
-        if report.valid {
+        if report.test {
+            "TEST DOCUMENT - NOT A LEGAL SIGNATURE"
+        } else if report.valid {
             "VALID"
         } else if report.trusted_time_pending {
             "INTACT, WAITING FOR A TRUSTED TIMESTAMP"
@@ -2209,6 +2212,7 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
     let prep_dev = mint_dev_identity(&preparer_key, &sha256_hex(&pdf), alice_email, false)?;
     let request = PrepareRequest {
         opening: None,
+        test: false,
         title: "Mutual NDA".into(),
         signers: vec![
             SignerSpec {
@@ -2288,10 +2292,15 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
                 date_format: Some(DateFormat::MonthDayYearSlash),
                 ..demo_field("start", "s2", FieldType::Date, 590.0)
             },
-            // An amount Bob types: kept with the two decimal places of euros, at most 1,000,000,
-            // drawn "EUR 12 500,00" whatever his locale.
+            // An amount the sender filled in before sending (schema version 16), locked: kept
+            // with the two decimal places of euros, at most 1,000,000, drawn "EUR 12 500,00"
+            // whatever Bob's locale. Bob cannot change it; the verifier checks it is still there.
             Field {
                 label: Some("Annual fee".to_string()),
+                prefill: Some(Prefill {
+                    value: "12500.00".into(),
+                    signer_can_change: false,
+                }),
                 number_format: Some(NumberFormat {
                     decimals: 2,
                     min: Some("0".into()),
@@ -2371,7 +2380,26 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
                 field_type: FieldType::Formula,
                 ..demo_text("total", 560.0)
             },
-        ],
+            // A field shown only when Bob asks for his copy by post (schema version 16): he asks
+            // for it by email, so it is hidden, keeps no value and is not drawn; the verifier
+            // works that out again from his sealed answers.
+            Field {
+                label: Some("Postal address".to_string()),
+                condition: Some(FieldCondition {
+                    match_: ConditionMatch::All,
+                    tests: vec![ConditionTest {
+                        field: "Send my copy".into(),
+                        test: TestKind::Is,
+                        value: Some("By post".into()),
+                        values: None,
+                    }],
+                }),
+                ..demo_text("postal-address", 620.0)
+            },
+        ]
+        .into_iter()
+        .map(demo_named)
+        .collect(),
         // Every signer revision gets a signature timestamp, as on an envelope a hosted service
         // sends with timestamps (part 4 below shows an envelope that takes none).
         policy: Policy {
@@ -2462,8 +2490,7 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
         ),
         ("format".into(), "PDF".into()),
         ("start".into(), "2026-12-01".into()),
-        // The canonical form: his page read "12 500" in his locale.
-        ("fee".into(), "12500".into()),
+        // No annual fee: the sender filled it in and locked it. No postal address: it is hidden.
         // Stored as Legal@bob.example, 12-3456789 (drawn masked) and as typed.
         ("notice-email".into(), "Legal@Bob.EXAMPLE".into()),
         ("ein".into(), "123456789".into()),
@@ -2670,6 +2697,7 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
     )?;
     let request = PrepareRequest {
         opening: None,
+        test: false,
         title: "Services agreement with schedules".into(),
         signers: vec![
             SignerSpec {
@@ -2720,7 +2748,10 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
                 },
                 4,
             ),
-        ],
+        ]
+        .into_iter()
+        .map(demo_named)
+        .collect(),
         policy: Policy {
             signing_order: SigningOrder::Parallel,
             allowed_signature_types: vec!["PAdES".into()],
@@ -3112,6 +3143,31 @@ fn demo_field(id: &str, signer: &str, field_type: FieldType, y: f64) -> Field {
         length: None,
         check_message: None,
         formula: None,
+        name: None,
+        condition: None,
+        prefill: None,
+    }
+}
+
+/// A demo field with a name (schema version 16): its label, or a name made from its id. Radio
+/// options keep none: their group names them.
+fn demo_named(field: Field) -> Field {
+    if field.field_type == FieldType::Radio {
+        return field;
+    }
+    let name = field
+        .label
+        .clone()
+        .unwrap_or_else(|| match field.id.as_str() {
+            "f1" => "Alice's signature".into(),
+            "d1" => "Date signed by Alice".into(),
+            "f2" => "Bob's signature".into(),
+            "t2" => "Company name".into(),
+            id => id.replace('-', " "),
+        });
+    Field {
+        name: Some(name),
+        ..field
     }
 }
 
@@ -3183,6 +3239,7 @@ mod tests {
         let prep = mint_dev_identity(&pk, &sha256_hex(&pdf), "alice@example.com", false).unwrap();
         let request = PrepareRequest {
             opening: None,
+            test: false,
             title: "Live TSA".into(),
             signers: vec![SignerSpec {
                 id: "s1".into(),

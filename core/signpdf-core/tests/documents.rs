@@ -523,7 +523,7 @@ fn signed_envelope() -> (Vec<u8>, Vec<EnvelopeDocument>) {
 fn an_envelope_of_several_documents_is_prepared_signed_and_verified() {
     let (prepared, index) = prepared_envelope();
     let env = workflow::read_envelope(&prepared).unwrap();
-    assert_eq!(env.schema_version, signpdf_core::SCHEMA_VERSION);
+    assert_eq!(env.schema_version, signpdf_core::LIVE_SCHEMA_VERSION);
     assert_eq!(env.documents, index);
     assert_eq!(env.document_of_page(2), Some(1));
     assert_eq!(env.document_of_page(4), None);

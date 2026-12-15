@@ -110,8 +110,10 @@ pub fn decode_envelope(bytes: &[u8]) -> Result<Envelope> {
         ))),
         VersionSupport::Supported => decode_supported(version, bytes).and_then(|env| {
             refuse_v14_terms(bytes, env.schema_version)?;
+            refuse_test_flag(bytes, env.schema_version)?;
             refuse_record_initials(&env)?;
             refuse_attachment_fields(&env)?;
+            refuse_smart_fields(&env)?;
             Ok(env)
         }),
     }
@@ -132,6 +134,8 @@ fn decode_supported(version: u64, bytes: &[u8]) -> Result<Envelope> {
         12 => v12::decode(bytes),
         13 => v13::decode(bytes),
         14 => v14::decode(bytes),
+        15 => v15::decode(bytes),
+        16 => v16::decode(bytes),
         // `support` and this table must list the same versions.
         v => Err(SignPdfError::Workflow(format!(
             "internal error: no decoder for supported envelope schema version {v}"
@@ -141,6 +145,12 @@ fn decode_supported(version: u64, bytes: &[u8]) -> Result<Envelope> {
 
 /// Encode `env` in its own schema version (see the module rule: an envelope keeps its version).
 pub fn encode_envelope(env: &Envelope) -> Result<Vec<u8>> {
+    if env.schema_version < TEST_FROM && env.test {
+        return Err(SignPdfError::Workflow(format!(
+            "a version-{} envelope cannot be a test document",
+            env.schema_version
+        )));
+    }
     if env.schema_version < OPENING_FROM
         && (env.opening.is_some()
             || env.signatures.iter().any(|r| r.binding.is_some())
@@ -173,6 +183,14 @@ pub fn encode_envelope(env: &Envelope) -> Result<Vec<u8>> {
             env.schema_version
         )));
     }
+    if env.schema_version < SMART_FIELDS_FROM
+        && env.fields.iter().any(crate::form::uses_smart_fields)
+    {
+        return Err(SignPdfError::Workflow(format!(
+            "a version-{} envelope cannot hold a field's name, condition or prefilled value",
+            env.schema_version
+        )));
+    }
     match env.schema_version {
         3 => v3::encode(env),
         4 => v4::encode(env),
@@ -186,6 +204,8 @@ pub fn encode_envelope(env: &Envelope) -> Result<Vec<u8>> {
         12 => v12::encode(env),
         13 => v13::encode(env),
         14 => v14::encode(env),
+        15 => v15::encode(env),
+        16 => v16::encode(env),
         v if support(u64::from(v)) == VersionSupport::Newer => {
             Err(newer_version_error(u64::from(v)))
         }
@@ -538,6 +558,74 @@ mod v14 {
 
 /// The first version with the confirmed-at-opening binding, slot pins and `confirm_at_signing`.
 pub const OPENING_FROM: u32 = 14;
+
+/// Version 15: version 14 plus test documents ([`Envelope::test`]: prepared in a signing service's
+/// test environment, the engine's test stamp on every page, never valid). Nothing else changes.
+mod v15 {
+    use super::*;
+
+    pub(super) fn decode(bytes: &[u8]) -> Result<Envelope> {
+        let value = levels_json(bytes, 15)?;
+        decode_with_initials_rule(value, 15)
+    }
+
+    pub(super) fn encode(env: &Envelope) -> Result<Vec<u8>> {
+        encode_with_initials_rule(env, 15)
+    }
+}
+
+/// The first version with test documents.
+pub const TEST_FROM: u32 = 15;
+
+/// Version 16: version 15 plus smart fields ([`crate::form`]): a field's `name`, its show/hide
+/// `condition` and a `prefill` value. Nothing else changes.
+mod v16 {
+    use super::*;
+
+    pub(super) fn decode(bytes: &[u8]) -> Result<Envelope> {
+        let value = levels_json(bytes, 16)?;
+        decode_with_initials_rule(value, 16)
+    }
+
+    pub(super) fn encode(env: &Envelope) -> Result<Vec<u8>> {
+        encode_with_initials_rule(env, 16)
+    }
+}
+
+/// The first version with smart fields (a field's `name`, `condition` and `prefill`).
+pub const SMART_FIELDS_FROM: u32 = 16;
+
+/// Versions before 16 have no smart fields: a document whose fields claim a name, a condition or
+/// a prefilled value is not of its version.
+fn refuse_smart_fields(env: &Envelope) -> Result<()> {
+    if env.schema_version < SMART_FIELDS_FROM
+        && env.fields.iter().any(crate::form::uses_smart_fields)
+    {
+        return Err(invalid(
+            env.schema_version,
+            "a field has a 'name', 'condition' or 'prefill', which only version 16 and later have"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Versions before 15 have no test documents: a document claiming to be one is not of its
+/// version.
+fn refuse_test_flag(bytes: &[u8], version: u32) -> Result<()> {
+    if version >= TEST_FROM {
+        return Ok(());
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| invalid(version, e.to_string()))?;
+    if value.get("test").is_some() {
+        return Err(invalid(
+            version,
+            "it has 'test', which only version 15 and later have".into(),
+        ));
+    }
+    Ok(())
+}
 
 /// Versions before 14 have no `opening` terms, pins, `confirm_at_signing` or bindings: a document
 /// claiming one is not of its version.

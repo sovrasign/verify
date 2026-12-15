@@ -155,7 +155,7 @@ fn every_kind_is_stored_canonically_and_verifies() {
     let prepared = prepared_with(every_kind()).unwrap();
     let env = read_envelope(&prepared).unwrap();
     // Text checks are version 8's, and every later version keeps them.
-    assert_eq!(env.schema_version, SCHEMA_VERSION);
+    assert_eq!(env.schema_version, signpdf_core::LIVE_SCHEMA_VERSION);
     const { assert!(SCHEMA_VERSION >= 8) };
     let signed = alice_signs(&prepared, &entries()).unwrap();
     let env = read_envelope(&signed).unwrap();
