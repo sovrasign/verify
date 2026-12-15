@@ -126,6 +126,9 @@
   "v_pending_line": "Rien n’a changé depuis la signature. Certaines connexions ne comptent qu’une fois couvertes par un horodatage de confiance ; le service en ajoute un à la clôture de l’enveloppe.",
   "v_intact_title": "Intact, mais toutes les identités ne sont pas confirmées",
   "v_intact_line": "Rien n’a changé depuis la signature, mais la liste de confiance de ce vérificateur ne confirme pas toutes les connexions. Chaque signataire ci-dessous indique pourquoi.",
+  "v_test_title": "Document de test : ce n’est pas une signature légale",
+  "v_test_line": "Ce PDF a été signé dans le mode test de Sovrasign. Son sceau est réel : vous pouvez donc voir que rien n’a changé depuis la signature, mais il utilise un certificat de test et n’a aucune valeur légale.",
+  "v_test_changed_line": "Ce PDF a été signé dans le mode test de Sovrasign et il a aussi échoué aux vérifications : il a peut-être été modifié depuis la signature. Il n’a aucune valeur légale.",
   "v_bad_title": "Non valide",
   "v_bad_line": "Le document ou son historique de signature a échoué aux vérifications. Ne vous y fiez pas ; les raisons figurent ci-dessous.",
   "v_updated_title": "Sovrasign Verify a été mis à jour",
@@ -235,5 +238,14 @@
   "did_sent_signed": "Envoyé, puis signé",
   "au_prepared": "Préparé et envoyé",
   "au_signed": "Signé",
-  "au_declined": "Refusé"
+  "au_declined": "Refusé",
+  "form_rules_lead": "Règles du formulaire vérifiées.",
+  "form_rules_hidden_one": "{n} champ a été masqué par les réponses, et il est vide.",
+  "form_rules_hidden_other": "{n} champs ont été masqués par les réponses, et ils sont vides.",
+  "form_rules_required": "Chaque champ obligatoire affiché est rempli.",
+  "form_prefill_one": "{n} valeur a été remplie par l’expéditeur : {names}.",
+  "form_prefill_other": "{n} valeurs ont été remplies par l’expéditeur : {names}.",
+  "form_prefill_kept_one": "Elle n’a pas été modifiée.",
+  "form_prefill_kept_other": "Aucune n’a été modifiée.",
+  "form_prefill_changed": "Modifié par le signataire, comme l’expéditeur le permettait : {names}."
 }

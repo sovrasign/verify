@@ -14,6 +14,39 @@ While a version is being prepared its heading says `unreleased`; tagging it give
 
 ## [0.3.0] - unreleased
 
+- Smart fields (Run 71). Envelope schema version 16 adds three prepared members to a field:
+  `name` (how people call it), `condition` (the field shows only when tests on the answers of
+  its own or earlier signers hold: ticked, is, is one of, filled in, more than ...; `all` or
+  `any`) and `prefill` (a value the preparer filled in, locked unless `signer_can_change`).
+  `prepare` checks them (names unique, tests that fit the field read, no later signer, no loop
+  through conditions and formulas, prefilled values the field takes; refusal codes `field_name`,
+  `condition_*`, `prefill_*`). When a signer signs, the engine writes the prefilled values,
+  settles formulas and hidden fields together, keeps no value in a hidden field (not drawn, not
+  required) and refuses a value sent for one (`condition_hidden_value`) or a change to a locked
+  value (`prefill_locked`). The verifier works the hidden fields out again from each signed
+  revision and rejects a hidden field with a value (`condition_hidden_filled`) or a locked value
+  that changed (`prefill_changed`); the report gains `form` (the hidden fields with their rule in
+  words, the prefilled values), and the certificate of completion lists them ("Filled in by the
+  sender before sending", "Fields not shown, because of the answers"). Only a document that uses
+  smart fields is written as version 16, which verifiers of 14 and 15 refuse as made by a newer
+  version; other documents keep version 14 (15 for a test document). WebAssembly:
+  `signpdf_field_visibility` (which fields a signer's current answers hide, with the formulas)
+  and `signpdf_check_fields` (an editor's check of the rules `prepare` applies).
+
+- Test documents (Run 69). Envelope schema version 15 adds `test`: `prepare` with `test: true`
+  draws the test stamp ("TEST - not a legal signature", `/SignPDFTest`, a fixed look the verifier
+  redraws, error `test_stamp_mismatch`) on every page in the preparer revision. Trust stores and
+  signed trust lists gain `test_issuers`, kept apart from `issuers`: an issuer listed there trusts
+  no identity, and verifiers that do not know the member ignore it, so they find the issuer
+  unknown and the document not valid. A document is a test document when its envelope says
+  `test`, when it carries a test stamp, or when a signature's identity comes from a test issuer:
+  the report sets `test`, records the error `test_document`, and the document is never `valid`
+  (`integrity_ok` still says whether it is intact). The browser verifier says first "Test
+  document: not a legal signature" in its ten languages; the CLI and the certificate of
+  completion say it in their verdict. Only a test document is written as version 15, which
+  verifiers of version 14 refuse as made by a newer version; live documents stay version 14
+  (`LIVE_SCHEMA_VERSION`), exactly as before, so every verifier still reads them.
+
 - Signer attachments (schema 13 and 14) show in PDF viewers: the signer's revision lists each
   file in the catalog's `/Names /EmbeddedFiles` tree under the name the signer gave it (paths,
   control and direction characters removed, numbered when taken), also its `/UF`; the `/F`

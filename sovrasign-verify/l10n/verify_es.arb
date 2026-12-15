@@ -126,6 +126,9 @@
   "v_pending_line": "Nada ha cambiado desde la firma. Algunos inicios de sesión solo cuentan cuando un sello de tiempo de confianza los cubre; el servicio añade uno cuando el sobre termina.",
   "v_intact_title": "Intacto, pero no todas las identidades están confirmadas",
   "v_intact_line": "Nada ha cambiado desde la firma, pero la lista de confianza de este verificador no confirma todos los inicios de sesión. Cada firmante de abajo indica por qué.",
+  "v_test_title": "Documento de prueba: no es una firma legal",
+  "v_test_line": "Este PDF se firmó en el modo de prueba de Sovrasign. Su sello es real, así que puede ver que nada ha cambiado desde la firma, pero usa un certificado de prueba y no tiene valor legal.",
+  "v_test_changed_line": "Este PDF se firmó en el modo de prueba de Sovrasign y además no superó las comprobaciones: puede haber cambiado desde la firma. No tiene valor legal.",
   "v_bad_title": "No válido",
   "v_bad_line": "El documento o su historial de firma no superó las comprobaciones. No confíe en él; los motivos están abajo.",
   "v_updated_title": "Sovrasign Verify se ha actualizado",
@@ -235,5 +238,14 @@
   "did_sent_signed": "Envió y luego firmó",
   "au_prepared": "Preparado y enviado",
   "au_signed": "Firmado",
-  "au_declined": "Rechazado"
+  "au_declined": "Rechazado",
+  "form_rules_lead": "Reglas del formulario comprobadas.",
+  "form_rules_hidden_one": "{n} campo quedó oculto por las respuestas y está vacío.",
+  "form_rules_hidden_other": "{n} campos quedaron ocultos por las respuestas y están vacíos.",
+  "form_rules_required": "Todos los campos obligatorios que se mostraron están rellenados.",
+  "form_prefill_one": "{n} valor lo rellenó el remitente: {names}.",
+  "form_prefill_other": "{n} valores los rellenó el remitente: {names}.",
+  "form_prefill_kept_one": "No se cambió.",
+  "form_prefill_kept_other": "No se cambió ninguno.",
+  "form_prefill_changed": "Cambiado por el firmante, como el remitente permitía: {names}."
 }

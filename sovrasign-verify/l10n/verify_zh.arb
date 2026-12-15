@@ -121,6 +121,9 @@
   "v_pending_line": "签署后没有任何改动。部分登录需要可信时间戳覆盖后才有效；服务会在信封结束时添加一个。",
   "v_intact_title": "完整，但并非所有身份都已确认",
   "v_intact_line": "签署后没有任何改动，但此核验工具的信任列表无法确认所有登录。下方每位签署人都说明了原因。",
+  "v_test_title": "测试文档：不是具有法律效力的签名",
+  "v_test_line": "此 PDF 在 Sovrasign 的测试模式下签署。它的封签是真实的，因此您可以看出签署后没有任何改动，但它使用的是测试证书，不具有法律效力。",
+  "v_test_changed_line": "此 PDF 在 Sovrasign 的测试模式下签署，并且未通过验证：签署后可能被改动过。它不具有法律效力。",
   "v_bad_title": "无效",
   "v_bad_line": "文档或其签署历史未通过核验。请勿依赖此文档；原因见下文。",
   "v_updated_title": "Sovrasign Verify 已更新",
@@ -229,5 +232,11 @@
   "did_sent_signed": "已发送并签署",
   "au_prepared": "已准备并发送",
   "au_signed": "已签署",
-  "au_declined": "已拒绝"
+  "au_declined": "已拒绝",
+  "form_rules_lead": "已检查表单规则。",
+  "form_rules_hidden_other": "有 {n} 个字段因回答而隐藏，且为空。",
+  "form_rules_required": "所有显示的必填字段均已填写。",
+  "form_prefill_other": "有 {n} 个值由发件人填写：{names}。",
+  "form_prefill_kept_other": "未被更改。",
+  "form_prefill_changed": "签署人按发件人的允许做了更改：{names}。"
 }

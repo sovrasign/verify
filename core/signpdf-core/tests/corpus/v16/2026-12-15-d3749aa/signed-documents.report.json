@@ -1,0 +1,382 @@
+{
+  "valid": true,
+  "integrity_ok": true,
+  "identities_trusted": true,
+  "original_len": 120979,
+  "document_sha256": "35e351387b9b6de9a27b9d25d2ab44d6d07e87398f92f084dfbde0208b4077b7",
+  "complete": true,
+  "declined": false,
+  "audit_ok": true,
+  "order_ok": true,
+  "preparer": {
+    "index": 0,
+    "kind": "prepared",
+    "signer_id": "",
+    "actor_fingerprint": "fc5b6a036c06c1994e6508d5daf54b6342d9563415a0d14eb983dccf8220cbba",
+    "signed_at": "2026-12-15T05:59:58.8790496Z",
+    "time_source": "device",
+    "token_issued_at": "2026-12-15T05:59:53Z",
+    "valid": true,
+    "detail": "preparer signature valid; identity verified as alice@example.com via https://issuer.test",
+    "idp_email": "alice@example.com",
+    "idp_issuer": "https://issuer.test",
+    "level": "L2",
+    "basis": [
+      {
+        "method": "account",
+        "issuer": "https://issuer.test"
+      }
+    ],
+    "identity_trust": "insecure-dev",
+    "signature_code": "fc5b6a03"
+  },
+  "signatures": [
+    {
+      "index": 1,
+      "kind": "signed",
+      "signer_id": "s2",
+      "actor_fingerprint": "2e9acf5f46b88a2a989fbcac4983447f190025f877c7dc0f95fbc915a4e8d747",
+      "signed_at": "2026-12-15T05:59:58Z",
+      "time_source": "device",
+      "token_issued_at": "2026-12-15T05:59:53Z",
+      "valid": true,
+      "detail": "PAdES signature valid; identity verified as bob@example.com via https://issuer.test",
+      "timestamp": {
+        "kind": "signature",
+        "time": "2026-12-15T05:59:58Z",
+        "verified": true,
+        "signature_valid": true,
+        "trusted": false,
+        "tsa_name": "SignPDF Demo TSA",
+        "serial": "2a",
+        "detail": "TSA certificate does not chain to a trusted timestamp anchor"
+      },
+      "idp_email": "bob@example.com",
+      "idp_issuer": "https://issuer.test",
+      "level": "L2",
+      "basis": [
+        {
+          "method": "account",
+          "issuer": "https://issuer.test"
+        }
+      ],
+      "identity_trust": "insecure-dev",
+      "signature_code": "2e9acf5f",
+      "binding": {
+        "mode": "document"
+      },
+      "initials": "BvB",
+      "attachments": [
+        {
+          "field_id": "bob-files",
+          "name": "PO-2026-118.pdf",
+          "media_type": "application/pdf",
+          "size": 645,
+          "sha256": "c119d287dacd10694a21a01e284a80d6d859a940dee9112f539a0e148495fe23",
+          "embedded": true
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "kind": "signed",
+      "signer_id": "s1",
+      "actor_fingerprint": "a82ed92326988f151d1ec893be8c91d1ffc2744443913a2ef41041dff5490b5f",
+      "signed_at": "2026-12-15T05:59:58Z",
+      "time_source": "device",
+      "token_issued_at": "2026-12-15T05:59:53Z",
+      "valid": true,
+      "detail": "PAdES signature valid; identity verified as alice@example.com via https://issuer.test",
+      "timestamp": {
+        "kind": "signature",
+        "time": "2026-12-15T05:59:58Z",
+        "verified": true,
+        "signature_valid": true,
+        "trusted": false,
+        "tsa_name": "SignPDF Demo TSA",
+        "serial": "2a",
+        "detail": "TSA certificate does not chain to a trusted timestamp anchor"
+      },
+      "idp_email": "alice@example.com",
+      "idp_issuer": "https://issuer.test",
+      "level": "L2",
+      "basis": [
+        {
+          "method": "account",
+          "issuer": "https://issuer.test"
+        }
+      ],
+      "identity_trust": "insecure-dev",
+      "signature_code": "a82ed923",
+      "binding": {
+        "mode": "document"
+      },
+      "initials": "AE"
+    }
+  ],
+  "messages": [],
+  "warnings": [
+    "INSECURE: this verification trusts the bundled dev identity provider; never use this setting for real documents"
+  ],
+  "findings": [
+    {
+      "code": "insecure_dev_trust",
+      "severity": "warning",
+      "text": "INSECURE: this verification trusts the bundled dev identity provider; never use this setting for real documents"
+    }
+  ],
+  "service_link": "https://sign.example.com/envelopes/demo-nda",
+  "pades_level": "B-B",
+  "algorithm_policy": {
+    "version": 1,
+    "source": "builtin"
+  },
+  "envelope": {
+    "schema_version": 16,
+    "envelope_id": "3ed4d1e58de2433a712c160eca2d8c89",
+    "title": "Services agreement with schedules",
+    "created_by": "alice@example.com",
+    "created_at": "2026-12-15T05:59:58.8790496Z",
+    "created_by_pubkey": "BBksfMavHAv0UTsMD6sDGFw6eWfTHVIifz3id39kMIW+mnf3fQNtGYSObP1oowXmXN5qQ7ItkQVU89OqO+yUKIU=",
+    "created_by_id_token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImVzLXRlc3QtMSIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJzaWducGRmLWNsaS1kZXYiLCJlbWFpbCI6ImFsaWNlQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsImV4cCI6MTc5NzMxNzk5OCwiaWF0IjoxNzk3MzE0MzkzLCJpc3MiOiJodHRwczovL2lzc3Vlci50ZXN0IiwibmFtZSI6ImFsaWNlQGV4YW1wbGUuY29tIiwibm9uY2UiOiJjYWNlYWUzYjI4YzVjYjczNGYxNGZmMWYyYzc5MzYzOGJlMmEyZWFkYjE1ZWJjZDEwN2Q3YjVkYmViYTc2NmNmIiwic3ViIjoiZGV2fGFsaWNlQGV4YW1wbGUuY29tIn0.n_AtOSvbhKzFX6DCeSIot5DppAp-SXuKyl5PGKA0rIPqGnZNT_3RKdvFnppUuB7ZGwyO0kBoetAP0wInVRGDDg",
+    "created_by_idp_jwk": "{\"kty\":\"EC\",\"kid\":\"es-test-1\",\"alg\":\"ES256\",\"crv\":\"P-256\",\"x\":\"7INji_jAO3pJf7XlRN6aR_LSQHfjBGkCHFdQ2E3acLQ\",\"y\":\"JoYfE6qNW7s7CTfvkPOqFhvBq8DS6NNPS5iB83o9y-c\"}",
+    "created_by_issuer": "https://issuer.test",
+    "created_by_email": "alice@example.com",
+    "created_by_audience": "signpdf-cli-dev",
+    "source_digest": "6ed9875d102979df363b25684325d4abc8af91638d5fbe4f68620b50a3f93127",
+    "source_len": 2612,
+    "documents": [
+      {
+        "name": "Master services agreement.pdf",
+        "first_page": 0,
+        "page_count": 2,
+        "source_digest": "4c9eac6c198bfd0e184beda0431aac341772933e14fc34fe7b8bdf62751803bb"
+      },
+      {
+        "name": "Schedule A - fees.pdf",
+        "first_page": 2,
+        "page_count": 1,
+        "source_digest": "91a6d8928cb24ac6a8337cadea667de4c9a76aa1ea0ed3e005d337cbb830c59c"
+      },
+      {
+        "name": "Schedule B - data processing.pdf",
+        "first_page": 3,
+        "page_count": 2,
+        "source_digest": "d1a6539ecd1fccaed0caeb147d1f78849719c91d27baf00104b7b8f564bb1605"
+      }
+    ],
+    "signers": [
+      {
+        "id": "s1",
+        "name": "Alice Example",
+        "handle": "alice@example.com",
+        "role": "Provider",
+        "order": 1,
+        "status": "signed",
+        "identity_policy": {
+          "allowed_issuers": [
+            "https://issuer.test"
+          ],
+          "required_email": "alice@example.com",
+          "min_level": "L1"
+        },
+        "public_key": "BLLBe3OgEnnBu4ugOMyXc3W6sXixO5hHMDbMIGx99GnTRq0FWdkrPPMwbOWf1/qRBAd+snfJyMgLOPzK8PuqOeA=",
+        "fingerprint": "a82ed92326988f151d1ec893be8c91d1ffc2744443913a2ef41041dff5490b5f"
+      },
+      {
+        "id": "s2",
+        "name": "Bob Builder",
+        "handle": "bob@example.com",
+        "role": "Customer",
+        "order": 1,
+        "status": "signed",
+        "identity_policy": {
+          "allowed_issuers": [
+            "https://issuer.test"
+          ],
+          "required_email": "bob@example.com",
+          "min_level": "L1"
+        },
+        "public_key": "BNuXfRgxr9gQL4PsXQgSzK6XmhMfwSmI7wGtGnzO9PVl8GnSuH4dMfMLoKuM76ao/gAllnDq6Wgutg8DOY5DVog=",
+        "fingerprint": "2e9acf5f46b88a2a989fbcac4983447f190025f877c7dc0f95fbc915a4e8d747"
+      }
+    ],
+    "fields": [
+      {
+        "id": "alice-sign",
+        "field_type": "signature",
+        "page": 1,
+        "rect": {
+          "x": 72.0,
+          "y": 120.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s1",
+        "required": true,
+        "name": "alice sign"
+      },
+      {
+        "id": "bob-sign",
+        "field_type": "signature",
+        "page": 1,
+        "rect": {
+          "x": 72.0,
+          "y": 200.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "name": "bob sign"
+      },
+      {
+        "id": "alice-initials",
+        "field_type": "initials",
+        "page": 2,
+        "rect": {
+          "x": 72.0,
+          "y": 300.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s1",
+        "required": true,
+        "value": "AE",
+        "name": "alice initials"
+      },
+      {
+        "id": "bob-initials",
+        "field_type": "initials",
+        "page": 2,
+        "rect": {
+          "x": 72.0,
+          "y": 360.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "value": "BvB",
+        "name": "bob initials"
+      },
+      {
+        "id": "bob-ref",
+        "field_type": "text",
+        "page": 4,
+        "rect": {
+          "x": 72.0,
+          "y": 420.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "value": "PO-2026-118",
+        "label": "Customer reference",
+        "name": "Customer reference"
+      },
+      {
+        "id": "bob-files",
+        "field_type": "attachment",
+        "page": 4,
+        "rect": {
+          "x": 72.0,
+          "y": 480.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "value": "[{\"name\":\"PO-2026-118.pdf\",\"type\":\"application/pdf\",\"size\":645,\"sha256\":\"c119d287dacd10694a21a01e284a80d6d859a940dee9112f539a0e148495fe23\"}]",
+        "label": "Purchase order",
+        "name": "Purchase order"
+      }
+    ],
+    "policy": {
+      "signing_order": "parallel",
+      "allowed_signature_types": [
+        "PAdES"
+      ],
+      "signature_timestamps": "required"
+    },
+    "signatures": [
+      {
+        "kind": "signed",
+        "signer_id": "s2",
+        "fingerprint": "2e9acf5f46b88a2a989fbcac4983447f190025f877c7dc0f95fbc915a4e8d747",
+        "public_key": "BNuXfRgxr9gQL4PsXQgSzK6XmhMfwSmI7wGtGnzO9PVl8GnSuH4dMfMLoKuM76ao/gAllnDq6Wgutg8DOY5DVog=",
+        "algorithm": "ECDSA_P256_SHA256",
+        "signed_at": "2026-12-15T05:59:58Z",
+        "doc_digest": "3002431983f9c5dc7a250fbb66f64be46bfbd8079427c6d46252049fa7f04e9a",
+        "signed_prefix_len": 9000,
+        "signature": "MEUCIQDvAzr7lLnxNlJ8bpNimZfqkeFKlXoIQF2mQwCVzwQsAAIgeXcfXAmdcPgjGZV2/WeLZJrey6i/fWZolmT5mOQvs6Q=",
+        "revision": 0,
+        "id_token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImVzLXRlc3QtMSIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJzaWducGRmLWNsaS1kZXYiLCJlbWFpbCI6ImJvYkBleGFtcGxlLmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJleHAiOjE3OTczMTc5OTgsImlhdCI6MTc5NzMxNDM5MywiaXNzIjoiaHR0cHM6Ly9pc3N1ZXIudGVzdCIsIm5hbWUiOiJib2JAZXhhbXBsZS5jb20iLCJub25jZSI6IjEwZDFlZjZiY2EwYjljNjliYzAyNzg2NWRhOWE5NDEzMzEwZjEyNGMwYjdiOTcyN2ViNjg2MWEwM2Q4YjFkOTYiLCJzdWIiOiJkZXZ8Ym9iQGV4YW1wbGUuY29tIn0.wY8l_sErPrV8dG6A3AqTyrTW3WC-3D19MbKomRslC6q7d1Hy8S2NdbKtx4Qo6IhHdDsfSTLFeUzlu3iYitij9A",
+        "idp_jwk": "{\"kty\":\"EC\",\"kid\":\"es-test-1\",\"alg\":\"ES256\",\"crv\":\"P-256\",\"x\":\"p7z0CzPOCj7dzph2Jlm7yr-EfIr_15hfUGii2LnuwF8\",\"y\":\"dD-4IJZK6dtYPqvjB77oHPX0EP50U8dqSwrL9RQfz_U\"}",
+        "idp_issuer": "https://issuer.test",
+        "idp_subject": "dev|bob@example.com",
+        "idp_email": "bob@example.com",
+        "idp_audience": "signpdf-cli-dev",
+        "initials": "BvB"
+      },
+      {
+        "kind": "signed",
+        "signer_id": "s1",
+        "fingerprint": "a82ed92326988f151d1ec893be8c91d1ffc2744443913a2ef41041dff5490b5f",
+        "public_key": "BLLBe3OgEnnBu4ugOMyXc3W6sXixO5hHMDbMIGx99GnTRq0FWdkrPPMwbOWf1/qRBAd+snfJyMgLOPzK8PuqOeA=",
+        "algorithm": "ECDSA_P256_SHA256",
+        "signed_at": "2026-12-15T05:59:58Z",
+        "doc_digest": "4685a6be6efa2a0dc873e9aeaf9709cdd64b33a086a523a5e9d1cc68226d5ca8",
+        "signed_prefix_len": 65862,
+        "signature": "MEUCIF3H6psPINkmW17vIi1To2z+35arZNuHwy8KqMuz/FlsAiEArtgrE9PvU8xlvCHJWbTV7WKBSjUvt7krc4jSrig48/Y=",
+        "revision": 1,
+        "id_token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImVzLXRlc3QtMSIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJzaWducGRmLWNsaS1kZXYiLCJlbWFpbCI6ImFsaWNlQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsImV4cCI6MTc5NzMxNzk5OCwiaWF0IjoxNzk3MzE0MzkzLCJpc3MiOiJodHRwczovL2lzc3Vlci50ZXN0IiwibmFtZSI6ImFsaWNlQGV4YW1wbGUuY29tIiwibm9uY2UiOiJkZDc0N2VhNTAyMDc5ZDA1NjI5MjA0NTI1MGQ2YmIxNzZiMjlkMGUwMTIyNzMyNjZjYTRhMDI5YWViOWJhZDM5Iiwic3ViIjoiZGV2fGFsaWNlQGV4YW1wbGUuY29tIn0.ASKbynwVq0EXWUB0MmprBnShJjz2h-leK8BmL13nc93UsECQ2Esqc05dfWDRlN50bppsG5KvEHljC7nFNM-GTg",
+        "idp_jwk": "{\"kty\":\"EC\",\"kid\":\"es-test-1\",\"alg\":\"ES256\",\"crv\":\"P-256\",\"x\":\"wOXOdIN1KOlBFJfWhNN1qTFxgYdC6h98-703wyKpoSY\",\"y\":\"sVgM5Ti1D8dn53No7PD73OZM6a7CWyJZlii_KSfgP4s\"}",
+        "idp_issuer": "https://issuer.test",
+        "idp_subject": "dev|alice@example.com",
+        "idp_email": "alice@example.com",
+        "idp_audience": "signpdf-cli-dev",
+        "initials": "AE"
+      }
+    ],
+    "audit_log": [
+      {
+        "seq": 0,
+        "action": "prepared",
+        "actor_fingerprint": "fc5b6a036c06c1994e6508d5daf54b6342d9563415a0d14eb983dccf8220cbba",
+        "actor_name": "alice@example.com",
+        "at": "2026-12-15T05:59:58.8790496Z",
+        "details": "prepared 'Services agreement with schedules' (3 documents) for 2 signer(s); preparer verified as alice@example.com via https://issuer.test",
+        "prev_hash": "GENESIS",
+        "entry_hash": "2075915a87dd9677fbbed1640fca02f1c8656fb275cb2387bd31c8166d8a7d4c",
+        "signature": "MEUCIQDoks6XckcIcXpZmbk9h0ktojXhpaiEpptuyEu9t0C1/QIgeMzmanwWpHMDYVH37mAFSFpWgnHwZBqgmcdwcvfiVS8="
+      },
+      {
+        "seq": 1,
+        "action": "signed",
+        "actor_fingerprint": "2e9acf5f46b88a2a989fbcac4983447f190025f877c7dc0f95fbc915a4e8d747",
+        "actor_name": "bob@example.com",
+        "at": "2026-12-15T05:59:58Z",
+        "details": "bob@example.com signed (revision 0); verified as bob@example.com via https://issuer.test",
+        "prev_hash": "2075915a87dd9677fbbed1640fca02f1c8656fb275cb2387bd31c8166d8a7d4c",
+        "entry_hash": "ef9b479a12bc0229978d6a5287097452e32a3a520fa3ba7b84fa7bc0decefa65",
+        "signature": "MEUCIQCqhyhYeotE/Wuq5fmfKdKKeRoFNohUARFuVVxu+44SvwIgOGHpxEZdv3imti9FlhXtdDv57zitd3UZYnbKQV3g/XI="
+      },
+      {
+        "seq": 2,
+        "action": "signed",
+        "actor_fingerprint": "a82ed92326988f151d1ec893be8c91d1ffc2744443913a2ef41041dff5490b5f",
+        "actor_name": "alice@example.com",
+        "at": "2026-12-15T05:59:58Z",
+        "details": "alice@example.com signed (revision 1); verified as alice@example.com via https://issuer.test",
+        "prev_hash": "ef9b479a12bc0229978d6a5287097452e32a3a520fa3ba7b84fa7bc0decefa65",
+        "entry_hash": "69fb8169d6f41aa9cf5c9c42cdc95f93dc4e5c817cfc70e41010918a08dd1185",
+        "signature": "MEUCIGysi2tGb96cm2maoLJL4PsoQ7OXlTU7YyoTjlWVRo0pAiEAycNDQvEGc4825IGvIZi7lEoLSwxn/xYNDucEFZ4Ua4U="
+      }
+    ],
+    "service_link": "https://sign.example.com/envelopes/demo-nda",
+    "verify_at": "verify.example.com",
+    "initials_rule": "signer-v1"
+  }
+}

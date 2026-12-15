@@ -142,6 +142,10 @@
   "v_pending_line": "Nothing changed since it was signed. Some sign-ins count only once a trusted timestamp covers them; the service adds one when the envelope ends.",
   "v_intact_title": "Intact, but not every identity is confirmed",
   "v_intact_line": "Nothing changed since it was signed, but this verifier's trust list does not confirm every sign-in. Each signer below says why.",
+  "v_test_title": "Test document: not a legal signature",
+  "v_test_line": "This PDF was signed in Sovrasign's test mode. Its seal is real, so you can see that nothing changed since signing, but it uses a test certificate and has no legal value.",
+  "v_test_changed_line": "This PDF was signed in Sovrasign's test mode, and it also failed the checks: it may have changed since signing. It has no legal value.",
+  "@v_test_title": {"description": "Run 69b N1 (DEV3 C): the headline for a document signed in test mode (the engine report says test: true). It comes before every other answer: a test document never reads as valid or as a trust-list problem. Same words as the signpdf verifier (verdict_test)."},
   "v_bad_title": "Not valid",
   "v_bad_line": "The document or its signing history failed the checks. Do not rely on it; the reasons are below.",
   "v_updated_title": "Sovrasign Verify was updated",
@@ -264,5 +268,16 @@
   "au_prepared": "Prepared and sent",
   "@au_prepared": {"description": "Activity log action words."},
   "au_signed": "Signed",
-  "au_declined": "Declined"
+  "au_declined": "Declined",
+  "form_rules_lead": "Form rules checked.",
+  "@form_rules_lead": {"description": "Smart fields (mockup SF8): in bold, followed by form_rules_hidden and form_rules_required. Form rules are the show/hide rules the sender set on fields."},
+  "form_rules_hidden_one": "{n} field was hidden by the answers, and it is empty.",
+  "form_rules_hidden_other": "{n} fields were hidden by the answers, and they are empty.",
+  "form_rules_required": "Every required field that was shown is filled in.",
+  "form_prefill_one": "{n} value was filled in by the sender: {names}.",
+  "form_prefill_other": "{n} values were filled in by the sender: {names}.",
+  "@form_prefill_other": {"description": "In bold. {names}: the fields' names, as a list (\"Monthly rent and Deposit\")."},
+  "form_prefill_kept_one": "It was not changed.",
+  "form_prefill_kept_other": "None of them was changed.",
+  "form_prefill_changed": "Changed by the signer, as the sender allowed: {names}."
 }

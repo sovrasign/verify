@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::crypto::{self, sha256_hex};
 use crate::dates::DateFormat;
 use crate::error::{Result, SignPdfError};
+use crate::form::{FieldCondition, Prefill};
 use crate::formats::{FieldCheck, LengthRule, ValueFormat};
 use crate::formula::FormulaSpec;
 use crate::ink::SignatureDrawing;
@@ -121,6 +122,21 @@ pub struct Field {
     /// ([`FormulaSpec`]). Part of the prepared terms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub formula: Option<FormulaSpec>,
+    /// From envelope schema version 16: the field's name, the data label the preparer gave it
+    /// (ESG-E13), which the certificate and the verifier use to say which field a rule is about
+    /// ([`crate::form`]). Not on radio options, which a group names. Part of the prepared terms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// From envelope schema version 16: the field shows only when this condition holds over the
+    /// answers of its own signer or earlier ones ([`crate::form`]); otherwise it is hidden: no
+    /// value, not drawn, not required. Part of the prepared terms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<FieldCondition>,
+    /// From envelope schema version 16: a value the preparer filled in, which the signer's
+    /// revision writes, locked unless the preparer let the signer change it
+    /// ([`crate::form::Prefill`]). Part of the prepared terms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefill: Option<Prefill>,
 }
 
 impl Field {
@@ -684,6 +700,12 @@ pub struct Envelope {
     /// client registrations of the tenant's own identity providers. Part of the prepared terms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening: Option<crate::opening::OpeningTerms>,
+    /// From envelope schema version 15: a **test document**, prepared in a signing service's test
+    /// environment. Every page carries the engine's test stamp ("TEST - not a legal signature",
+    /// [`crate::pades::stamp_test_pages`]), and the verifier reports the document as a test, never
+    /// valid. Part of the prepared terms. Absent (always, before version 15): not a test document.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test: bool,
 }
 
 /// The colour of the document-ID stamp, from a fixed palette so that every stamp keeps its dark

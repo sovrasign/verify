@@ -207,9 +207,19 @@ export function methodText(basis, trust) {
   }
 }
 
-/** The headline for a report: {kind: ok | warn | bad | info, title, line, links?}. */
+/**
+ * The headline for a report: {kind: ok | warn | bad | info, title, line, links?}.
+ *
+ * A test document (the engine's `test: true`: signed in a test environment, never valid) says
+ * so first, whatever else the report holds (Run 69b N1, DEV3 C): not "not every identity is
+ * confirmed", which blames the trust list. Amber when it is intact, red when it also failed.
+ */
 export function verdict(report) {
-  if (report.valid) return { kind: "ok", title: t("v_valid_title"), line: t("v_valid_line") };
+  if (report.test) {
+    const intact = report.integrity_ok;
+    return { kind: intact ? "warn" : "bad", title: t("v_test_title"), line: t(intact ? "v_test_line" : "v_test_changed_line") };
+  }
+  if (report.valid)return { kind: "ok", title: t("v_valid_title"), line: t("v_valid_line") };
   if (report.trusted_time_pending) return { kind: "warn", title: t("v_pending_title"), line: t("v_pending_line") };
   if (report.integrity_ok) return { kind: "warn", title: t("v_intact_title"), line: t("v_intact_line") };
   return { kind: "bad", title: t("v_bad_title"), line: t("v_bad_line") };
@@ -633,6 +643,47 @@ export function factsView(report) {
       : { kind: "info", label: t("fact_sealed"), value: t("fact_not_sealed"), sub: "" },
   );
   return facts;
+}
+
+/** Names as one list in the page's language ("Pet details, Plate number and Deposit"). */
+function nameList(names) {
+  try {
+    return new Intl.ListFormat(lang(), { style: "long", type: "conjunction" }).format(names);
+  } catch {
+    return names.join(", ");
+  }
+}
+
+/**
+ * What the verifier checked about a valid document's smart fields (envelope schema 16, ESG-E21;
+ * mockup SF8 B), from the engine's `report.form`: [{lead, line}], each a green line under the
+ * facts, `lead` in bold. "Form rules checked" when the document has show/hide rules: the fields
+ * the answers hid are empty, and every required field shown is filled in. Then the values the
+ * sender filled in, and whether a signer changed one (which only an editable value allows). A
+ * document that breaks a rule is not valid: the engine's message says why, among the problems.
+ */
+export function formChecksView(report) {
+  const form = report.form;
+  if (!report.valid || !form) return [];
+  const lines = [];
+  const fields = (report.envelope || {}).fields || [];
+  const hidden = form.hidden || [];
+  if (hidden.length || fields.some((f) => f.condition)) {
+    const said = [];
+    if (hidden.length) said.push(t("form_rules_hidden", { n: hidden.length }));
+    said.push(t("form_rules_required"));
+    lines.push({ lead: t("form_rules_lead"), line: said.join(" ") });
+  }
+  const prefilled = form.prefilled || [];
+  if (prefilled.length) {
+    const n = prefilled.length;
+    const changed = prefilled.filter((p) => p.changed).map((p) => p.name);
+    lines.push({
+      lead: t("form_prefill", { n, names: nameList(prefilled.map((p) => p.name)) }),
+      line: changed.length ? t("form_prefill_changed", { names: nameList(changed) }) : t("form_prefill_kept", { n }),
+    });
+  }
+  return lines;
 }
 
 /**

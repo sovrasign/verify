@@ -126,6 +126,9 @@
   "v_pending_line": "Nulla è cambiato dalla firma. Alcuni accessi contano solo quando una marca temporale attendibile li copre; il servizio ne aggiunge una alla chiusura della busta.",
   "v_intact_title": "Integro, ma non tutte le identità sono confermate",
   "v_intact_line": "Nulla è cambiato dalla firma, ma l’elenco di fiducia di questo verificatore non conferma tutti gli accessi. Ogni firmatario qui sotto indica il motivo.",
+  "v_test_title": "Documento di prova: non è una firma legale",
+  "v_test_line": "Questo PDF è stato firmato nella modalità di prova di Sovrasign. Il suo sigillo è reale, quindi si vede che nulla è cambiato dalla firma, ma usa un certificato di prova e non ha valore legale.",
+  "v_test_changed_line": "Questo PDF è stato firmato nella modalità di prova di Sovrasign e inoltre non ha superato i controlli: potrebbe essere stato modificato dopo la firma. Non ha valore legale.",
   "v_bad_title": "Non valido",
   "v_bad_line": "Il documento o la sua cronologia di firma non ha superato i controlli. Non farci affidamento; i motivi sono qui sotto.",
   "v_updated_title": "Sovrasign Verify è stato aggiornato",
@@ -235,5 +238,14 @@
   "did_sent_signed": "Inviato, poi firmato",
   "au_prepared": "Preparato e inviato",
   "au_signed": "Firmato",
-  "au_declined": "Rifiutato"
+  "au_declined": "Rifiutato",
+  "form_rules_lead": "Regole del modulo verificate.",
+  "form_rules_hidden_one": "{n} campo è stato nascosto dalle risposte ed è vuoto.",
+  "form_rules_hidden_other": "{n} campi sono stati nascosti dalle risposte e sono vuoti.",
+  "form_rules_required": "Ogni campo obbligatorio mostrato è compilato.",
+  "form_prefill_one": "{n} valore è stato compilato dal mittente: {names}.",
+  "form_prefill_other": "{n} valori sono stati compilati dal mittente: {names}.",
+  "form_prefill_kept_one": "Non è stato modificato.",
+  "form_prefill_kept_other": "Nessuno è stato modificato.",
+  "form_prefill_changed": "Modificato dal firmatario, come consentito dal mittente: {names}."
 }

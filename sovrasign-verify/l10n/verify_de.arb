@@ -126,6 +126,9 @@
   "v_pending_line": "Seit der Signatur hat sich nichts geändert. Manche Anmeldungen zählen erst, wenn ein vertrauenswürdiger Zeitstempel sie abdeckt; der Dienst fügt einen hinzu, wenn der Umschlag abgeschlossen wird.",
   "v_intact_title": "Unverändert, aber nicht jede Identität ist bestätigt",
   "v_intact_line": "Seit der Signatur hat sich nichts geändert, aber die Vertrauensliste dieser Prüfung bestätigt nicht jede Anmeldung. Bei jeder signierenden Person unten steht, warum.",
+  "v_test_title": "Testdokument: keine rechtsgültige Signatur",
+  "v_test_line": "Dieses PDF wurde im Testmodus von Sovrasign signiert. Sein Siegel ist echt, daher sehen Sie, dass sich seit der Signatur nichts geändert hat. Es verwendet aber ein Testzertifikat und hat keine rechtliche Wirkung.",
+  "v_test_changed_line": "Dieses PDF wurde im Testmodus von Sovrasign signiert und hat außerdem die Prüfung nicht bestanden: Es wurde möglicherweise nach der Signatur geändert. Es hat keine rechtliche Wirkung.",
   "v_bad_title": "Ungültig",
   "v_bad_line": "Das Dokument oder sein Signaturverlauf hat die Prüfungen nicht bestanden. Verlassen Sie sich nicht darauf; die Gründe stehen unten.",
   "v_updated_title": "Sovrasign Verify wurde aktualisiert",
@@ -235,5 +238,14 @@
   "did_sent_signed": "Gesendet, dann signiert",
   "au_prepared": "Vorbereitet und gesendet",
   "au_signed": "Signiert",
-  "au_declined": "Abgelehnt"
+  "au_declined": "Abgelehnt",
+  "form_rules_lead": "Formularregeln geprüft.",
+  "form_rules_hidden_one": "{n} Feld wurde durch die Antworten ausgeblendet und ist leer.",
+  "form_rules_hidden_other": "{n} Felder wurden durch die Antworten ausgeblendet und sind leer.",
+  "form_rules_required": "Jedes angezeigte Pflichtfeld ist ausgefüllt.",
+  "form_prefill_one": "{n} Wert wurde vom Absender ausgefüllt: {names}.",
+  "form_prefill_other": "{n} Werte wurden vom Absender ausgefüllt: {names}.",
+  "form_prefill_kept_one": "Er wurde nicht geändert.",
+  "form_prefill_kept_other": "Keiner davon wurde geändert.",
+  "form_prefill_changed": "Von der signierenden Person geändert, wie der Absender es erlaubt hat: {names}."
 }

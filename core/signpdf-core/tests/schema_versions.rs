@@ -896,6 +896,10 @@ fn field_values_for(pdf: &[u8], email: &str) -> Vec<(String, String)> {
     let mut values = Vec::new();
     let mut groups = Vec::new();
     for f in env.fields.iter().filter(|f| f.assigned_signer == slot.id) {
+        // From version 16: a value the sender filled in and locked is not the signer's to give.
+        if f.prefill.as_ref().is_some_and(|p| !p.signer_can_change) {
+            continue;
+        }
         let value = match f.field_type {
             FieldType::Text | FieldType::Multiline => match &f.value_format {
                 None => "Corpus test".to_string(),
@@ -927,6 +931,12 @@ fn field_values_for(pdf: &[u8], email: &str) -> Vec<(String, String)> {
         };
         values.push((f.id.clone(), value));
     }
+    // From version 16: nothing for the fields these answers hide.
+    let given = values.iter().cloned().collect();
+    let hidden = signpdf_core::field_visibility(&env.fields, &given)
+        .unwrap()
+        .hidden;
+    values.retain(|(id, _)| !hidden.contains(id));
     values
 }
 

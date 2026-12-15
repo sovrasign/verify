@@ -149,6 +149,11 @@ button:disabled { opacity: .5; cursor: default; }
 .fact.ok .fact-value { color: var(--ok); }
 .fact.bad .fact-value { color: var(--bad); }
 .fact.warn .fact-value { color: var(--warn); }
+/* Smart-field checks of a valid document (SF8 B): green lines under the facts. */
+.form-checks { list-style: none; margin: 10px 0 0; padding: 0; width: 100%; display: flex; flex-direction: column; gap: 8px; text-align: start; }
+.form-checks:empty { display: none; }
+.form-check { display: flex; gap: 8px; align-items: flex-start; background: var(--ok-bg); color: var(--text); border-radius: 10px; padding: 10px 12px; font-size: 14px; line-height: 1.45; }
+.form-check .mark { color: var(--ok); flex: none; margin-top: 2px; }
 .mark { flex: none; width: 18px; height: 18px; }
 @media (forced-colors: active) { .mark { color: CanvasText; } }
 .verdict-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 16px; margin: 10px 0 0; padding: 0; list-style: none; }
