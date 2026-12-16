@@ -242,6 +242,13 @@ pub const VIA_CODE_EXCHANGE: &str = "code-exchange";
 pub const VIA_EMAIL_CODE: &str = "email-code";
 pub const VIA_CODE_PASS: &str = "code-pass";
 pub const VIA_PASSKEY: &str = "passkey";
+/// "Sign it myself": the service issued the token from the member's live app session in the same
+/// browser ([`crate::oidc::ACR_ACCOUNT_SESSION`]); only for the slot of the account that prepared
+/// the document (§13 check 10).
+pub const VIA_APP_SESSION: &str = "app-session";
+/// The oldest app sign-in an app-session token may stand on: its `auth_time` at most this before
+/// its `iat` (the preparer token's rule, chapter 07 §5.4.3 of the hosted service).
+pub const APP_SESSION_MAX_AGE_SECS: i64 = 43_200;
 
 impl OpeningExchange {
     /// The exact bytes: compact JSON in the member order above.
@@ -291,6 +298,7 @@ impl OpeningExchange {
             VIA_EMAIL_CODE,
             VIA_CODE_PASS,
             VIA_PASSKEY,
+            VIA_APP_SESSION,
         ]
         .contains(&self.via.as_str())
         {
@@ -333,6 +341,7 @@ impl OpeningExchange {
             VIA_EMAIL_CODE => TokenProfile::EmailCode,
             VIA_CODE_PASS => TokenProfile::CodePass,
             VIA_PASSKEY => TokenProfile::Passkey,
+            VIA_APP_SESSION => TokenProfile::AppSession,
             _ => TokenProfile::Provider,
         }
     }
@@ -664,22 +673,28 @@ pub enum TokenProfile {
     EmailCode,
     CodePass,
     Passkey,
+    /// A token the service issued from the member's app session ([`VIA_APP_SESSION`]): `acr`
+    /// [`crate::oidc::ACR_ACCOUNT_SESSION`], its `amr` the app sign-in's (any, but present) and
+    /// its `auth_time` at most [`APP_SESSION_MAX_AGE_SECS`] before its `iat`.
+    AppSession,
 }
 
 impl TokenProfile {
-    /// The `amr` the profile requires (`None`: any, for a provider).
+    /// The `amr` the profile requires (`None`: any, for a provider and an app session).
     pub fn amr(self) -> Option<&'static [&'static str]> {
         match self {
-            TokenProfile::Provider => None,
+            TokenProfile::Provider | TokenProfile::AppSession => None,
             TokenProfile::EmailCode => Some(&["otp"]),
             TokenProfile::CodePass => Some(&["otp", "session"]),
             TokenProfile::Passkey => Some(&["hwk", "user"]),
         }
     }
 
-    /// Whether the window starts at the earlier of `iat` and `auth_time`.
+    /// Whether the window starts at the earlier of `iat` and `auth_time` (a code's time). A
+    /// provider's token and an app-session token start it at their `iat`: the app sign-in may be
+    /// hours old, the token is not.
     pub fn is_email_code_issuer(self) -> bool {
-        self != TokenProfile::Provider
+        !matches!(self, TokenProfile::Provider | TokenProfile::AppSession)
     }
 }
 
@@ -946,6 +961,34 @@ pub(crate) fn token_check(
             )));
         }
     }
+    // An app-session token (and only it) carries the app-session `acr`, says how the member
+    // signed in (`amr`) and stands on a sign-in at most 12 hours old.
+    let session = identity.acr.as_deref() == Some(crate::oidc::ACR_ACCOUNT_SESSION);
+    if session != (rules.profile == TokenProfile::AppSession) {
+        return Err(Invalid(if session {
+            "an app-session token confirms only as an app session".into()
+        } else {
+            "an app-session confirmation needs an app-session token".into()
+        }));
+    }
+    if session {
+        let Some(at) = auth_time else {
+            return Err(AuthTime("an app-session token has no auth_time".into()));
+        };
+        if amr
+            .as_ref()
+            .is_none_or(|a| a.is_empty() || !a.iter().all(|v| crate::oidc::is_amr_value(v)))
+        {
+            return Err(AuthTime(
+                "an app-session token does not say how the member signed in (amr)".into(),
+            ));
+        }
+        if c.iat.saturating_sub(at) > APP_SESSION_MAX_AGE_SECS {
+            return Err(AuthTime(
+                "the app sign-in is more than 12 hours older than the token".into(),
+            ));
+        }
+    }
     let usable_for_signing =
         auth_time.is_some() && (rules.profile.amr().is_none() || amr.is_some());
     let window_start = match (rules.profile.is_email_code_issuer(), auth_time) {
@@ -965,6 +1008,17 @@ pub(crate) fn token_check(
         );
         if !check.trust.is_acceptable() {
             return Err(Untrusted(check.trust, check.reason));
+        }
+        // An app session is a signing service's own statement about its member: only an issuer the
+        // trust store knows as a service's own sign-in (an email-code issuer) may make it, never an
+        // account or organization provider, even the one the preparer signed in with.
+        if session
+            && trust.issuer_kind(&identity.issuer, identity.tenant_id.as_deref())
+                != crate::oidc::IssuerKind::EmailCode
+        {
+            return Err(Invalid(
+                "an app-session token comes only from a signing service's own sign-in".into(),
+            ));
         }
     }
     let email_claim = match &c.email {

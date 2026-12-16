@@ -647,15 +647,27 @@ zone's date).
   rests on, from the token and what its trust store says about the issuer (`kind`, §3); the
   report gives `level` and `basis` (`[{"method", "issuer", "organization"?}]`) for every identity
   it can rely on. A sign-in with an `email-code` provider, or a token whose `acr` is
-  `urn:signpdf:acr:email-otp` whoever issued it, is L1 (`email-code`). An `account` provider's
+  `urn:signpdf:acr:email-otp` whoever issued it, is L1 (`email-code`). A token whose `acr` is
+  `urn:signpdf:acr:account-session` is L1 (`account-session`) whoever issued it: a signing
+  service's word that the person who prepared the document signed it in the same browser session
+  as their account. Its `amr` and `auth_time` say how and when the account holder last signed in
+  (the basis carries them as `sign_in`, "signed in to their own account at {issuer} with
+  Microsoft, at {time}"), but a verifier cannot check that provider sign-in, only the service's
+  key, so it counts no higher than an email code. The engine takes such a token only in an
+  `opening-v1` record with the exchange's `via` `app-session`, for the preparer's own account
+  (issuer and `sub` of the preparer token), from an issuer the trust list knows as `email-code`
+  (an `account` or `organization` provider cannot make it, even the preparer's), with `amr`
+  values that are short method identifiers; at signing (`document` mode) it is refused. An
+  `account` provider's
   identity is L2 (`account`), or L3 (`organization`) when the provider asserts an organization:
   `hd` (Google Workspace) or a Microsoft `tid` other than the consumer tenant `9188040d-…`. An
-  `organization` provider's identities are L3. L4 (an identity document checked) and L5 (a
-  qualified signature) need attestations and certificate chains that later schema versions add;
-  this build computes L1–L3. The level is never taken from the slot or the sender.
+  `organization` provider's identities are L3. A phone code (schema version 17, below) adds a
+  `phone` basis and brings an L1 or L2 sign-in to L3. L4 (an identity document checked) and L5
+  (a qualified signature) need attestations and certificate chains that later schema versions
+  add; this build computes L1–L3. The level is never taken from the slot or the sender.
 - **Slot requirements.** A slot requires `min_level` (default L1: any verified identity) and
   optionally `required_methods` (evidence its basis must contain, e.g. `organization`). Prepare
-  refuses a slot no signature this build checks could fill (L4, L5, `phone`, `id-document`,
+  refuses a slot no signature this build checks could fill (L4, L5, `id-document`,
   `qualified`). Sign refuses an identity below its slot, computing the level as a verifier with
   no trust store does (Google, Microsoft and Apple are account providers, any other issuer an
   email-code provider). The verifier checks again with its own trust store: an anchored identity
@@ -673,6 +685,24 @@ zone's date).
   change. A verified email is still required. `confirm_at_signing` (version 14) makes the slot
   refuse `opening-v1`, as do levels above L3 and the methods `phone`, `id-document` and
   `qualified`, which need a fresh check at signing.
+- **Phone codes** (schema version 17, `spec/envelope-format.md` §5.5). A slot requiring `phone`
+  states `phone_commitment` (base64url SHA-256 of a salt the signing service keeps, then the
+  E.164 number) and `phone_hint` (the last two digits); prepare refuses it without both, and
+  refuses either on a slot that does not require `phone`. The number and the salt are never in
+  the document. The signer's record carries a **phone attestation**: an ES256 JWS
+  (`typ` `signpdf-phone+jwt`) from an issuer the verifier's trust store lists with
+  `attests: ["phone"]`, signed with a key pinned for it and an audience trusted for it, valid at
+  its `iat`, whose `nonce` is the record's ID-token nonce (so it cannot be moved to another
+  document, revision or key), whose times fit the token and the signature, and whose commitment
+  and hint are the slot's. Sign refuses an attestation with another nonce and lets a signer fill
+  a phone slot on the attestation's claims; the verifier decides with its trust store. A valid
+  attestation adds the basis `phone`; an invalid one adds nothing and is reported
+  (`phone_attestation_invalid`), so the slot is not met (`insufficient-level`). **Honest limit:**
+  the trust rests on the attesting service's key. A verifier cannot check the number: it checks
+  only that a trusted issuer vouched for a code sent to the number behind the commitment, and
+  only the service holding the salt can show which number that was. A stolen attestation key
+  could vouch for any slot it can read; key windows and trusted time limit that as for ID-token
+  keys (§3).
 - Verification reports *weak* slot policies, such as no issuer restriction or nothing pinned
   about who may sign, as warnings.
 
@@ -722,7 +752,8 @@ finding codes a verifier must give it (`core/signpdf-core/tests/attack/`, checke
 | A link that hides its host (`https://sign.example.com@phishing.example`), or not `https` | refused at preparation, never reported | `service_link::prepare_refuses_a_link_that_is_not_a_plain_https_url` |
 | Microsoft personal account passing as enterprise; Entra email spoofing | consumer-tenant rule, `xms_edov`, tenant pinning | `oidc::tests::microsoft_*`, `entra_identity_needs_pinned_tenant_for_domain_slots` |
 | A slot's level claimed rather than shown: an email-code sign-in in a slot that asks for an account or an organization | the verifier computes the level from the token and its own trust store (`kind`); the engine refuses to sign below the slot; the verifier reports `insufficient-level` | `assurance_levels::an_organization_identity_reaches_l3`, `…a_token_from_an_email_code_counts_as_one_wherever_it_is_from`, `…a_slot_requiring_evidence_needs_it_in_the_basis` |
-| A slot no signature could fill (L4, L5, a phone code before attestations exist) | refused at preparation | `assurance_levels::prepare_refuses_a_slot_no_signature_could_fill` |
+| A slot no signature could fill (L4, L5, an identity document, a qualified signature) | refused at preparation | `assurance_levels::prepare_refuses_a_slot_no_signature_could_fill` |
+| A phone code claimed, not shown: an attestation moved from another signature, for another number, forged, from an issuer not trusted to attest, mistyped or out of its time window | phone attestations (schema 17) are verified, not refused at preparation: the issuer needs `attests: ["phone"]` and a pinned key, the nonce binds the signature, the commitment and hint the slot; a failed one adds nothing (`phone_attestation_invalid`, `insufficient-level`). The trust rests on the attesting service's key | `phone_attestation::*`, `phone::tests::*` |
 | An identity provider's token signed with a key or algorithm that no longer proves anything | the trust list's algorithm policy: minimum key size, end dates, and only a trusted timestamp from before an end date keeps older evidence | `algorithm_policy::a_short_rsa_key_is_refused`, `…past_its_end_an_rsa_token_counts_only_under_an_earlier_timestamp`, `algorithms::tests::*` |
 | A timestamp whose algorithm has ended, used to date or rescue anything | it counts only if a later timestamp that counts covers it; judged from the end of the file back | `algorithm_policy::a_timestamp_relying_on_an_ended_algorithm_is_no_evidence`, `workflow::tests::a_later_timestamp_keeps_one_whose_algorithm_has_ended` |
 | A timestamp authority's key stolen: tokens dated at will | `tsa_distrusted` in the trust store: from `distrusted_after` its timestamps are not trusted time, other authorities under the same root still count | `tsa_distrust::a_stamp_before_the_distrust_counts_and_one_at_or_after_it_does_not`, `…one_authority_is_distrusted_without_the_others_under_the_same_root`, the shared vectors `spec/vectors/tsa-distrust/` |

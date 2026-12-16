@@ -67,7 +67,7 @@ for (const s of identities) {
   for (const b of s.basis) {
     const de = I18N.basisText("de", b, null);
     const en = I18N.basisText("en", b, null);
-    const viaService = ["email-code", "phone", "id-document"].includes(b.method);
+    const viaService = ["email-code", "account-session", "phone", "id-document"].includes(b.method);
     if (de === en || !de.includes(b.issuer) || (viaService && !de.includes(`über ${b.issuer}`))) {
       console.error("German method/provider words wrong", b, de);
       process.exit(1);

@@ -298,6 +298,8 @@ catalogue! {
         "A timestamp relies on an algorithm the algorithm policy limits.");
     TSA_DISTRUSTED = ("tsa_distrusted", Warning,
         "A timestamp comes from a time-stamp authority the trust list distrusts from that time: it is not used as trusted time.");
+    PHONE_ATTESTATION_INVALID = ("phone_attestation_invalid", Warning,
+        "A signer's phone confirmation cannot be checked, so it does not count.");
 
     // ---- Engine errors (crate::SignPdfError::code) ---------------------------------------------
     ERR_WORKFLOW = ("workflow", Refusal,

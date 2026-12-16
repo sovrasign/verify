@@ -556,9 +556,15 @@ struct SignerSpecJson {
     #[serde(default)]
     min_level: Option<Level>,
     /// Evidence the signature must carry whatever its level (`email-code`, `account`,
-    /// `organization`).
+    /// `organization`, `phone`).
     #[serde(default)]
     required_methods: Vec<Method>,
+    /// With `phone` in `required_methods`: the commitment to the signer's phone number and its
+    /// last two digits (envelope schema 17, `signpdf_core::phone`).
+    #[serde(default)]
+    phone_commitment: Option<String>,
+    #[serde(default)]
+    phone_hint: Option<String>,
 }
 
 impl SignerSpecJson {
@@ -584,6 +590,8 @@ impl SignerSpecJson {
                 Level::L1
             }),
             required_methods: self.required_methods.clone(),
+            phone_commitment: self.phone_commitment.clone(),
+            phone_hint: self.phone_hint.clone(),
         }
     }
 }
@@ -596,6 +604,23 @@ fn default_order() -> String {
 struct DevIdentity {
     id_token: String,
     idp_jwk: String,
+    /// Phone attestations (envelope schema 17) from the same test issuer, bound to the token's
+    /// nonce.
+    attestations: Vec<String>,
+}
+
+/// The demo's fictional phone number for Bob (555-01xx numbers are reserved for fiction), the
+/// salt its commitment uses (a real service keeps a random one secret) and its last two digits.
+const DEMO_PHONE: &str = "+12025550147";
+const DEMO_PHONE_SALT: &[u8] = b"signpdf demo phone salt";
+const DEMO_PHONE_HINT: &str = "47";
+
+/// The slot terms of a phone code to [`DEMO_PHONE`]: its commitment and its hint.
+fn demo_phone_terms() -> (String, String) {
+    (
+        signpdf_core::phone::commitment_of(DEMO_PHONE_SALT, DEMO_PHONE),
+        DEMO_PHONE_HINT.to_string(),
+    )
 }
 
 fn cli_now_unix() -> i64 {
@@ -613,6 +638,19 @@ fn mint_dev_identity(
     digest: &str,
     email: &str,
     enterprise: bool,
+) -> Result<DevIdentity> {
+    mint_dev_identity_with(key, digest, email, enterprise, false)
+}
+
+/// [`mint_dev_identity`], plus, when `phone`, the test issuer's attestation that the signer
+/// entered a code texted to [`DEMO_PHONE`] (as a signing service's identity provider writes it
+/// after the code is checked).
+fn mint_dev_identity_with(
+    key: &KeyPair,
+    digest: &str,
+    email: &str,
+    enterprise: bool,
+    phone: bool,
 ) -> Result<DevIdentity> {
     let issuer = TestIssuer::es256();
     let nonce = compute_nonce(&key.public_sec1(), digest);
@@ -632,9 +670,28 @@ fn mint_dev_identity(
         let domain = email.split('@').nth(1).unwrap_or("example.com");
         claims["hd"] = serde_json::json!(domain);
     }
+    let mut attestations = Vec::new();
+    if phone {
+        let (commitment, hint) = demo_phone_terms();
+        attestations.push(issuer.mint_typed(
+            signpdf_core::phone::PHONE_ATTESTATION_TYP,
+            serde_json::json!({
+                "iss": DEV_ISSUER,
+                "aud": DEV_AUDIENCE,
+                "iat": now - 5,
+                "exp": now + 595,
+                "nonce": claims["nonce"],
+                "jti": format!("demo-{}", &claims["nonce"].as_str().unwrap_or_default()[..16]),
+                "channel": "sms",
+                "phone_commitment": commitment,
+                "phone_hint": hint,
+            }),
+        ));
+    }
     Ok(DevIdentity {
         id_token: issuer.mint(claims),
         idp_jwk: serde_json::to_string(&issuer.jwk())?,
+        attestations,
     })
 }
 
@@ -645,6 +702,7 @@ fn dev_sign_request(dev: DevIdentity) -> SignRequest {
         idp_jwk: dev.idp_jwk,
         audience: DEV_AUDIENCE.to_string(),
         allowed_issuers: vec![DEV_ISSUER.to_string()],
+        attestations: dev.attestations,
         ..Default::default()
     }
 }
@@ -2202,7 +2260,7 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
     println!("Preparer / signer 1 : {alice_email} (dev federated identity, an account: L2)");
     println!(
         "Signer 2            : {bob_email} (dev federated identity, an organization account \
-         of example.com: L3)\n"
+         of example.com, and a code texted to his phone ending {DEMO_PHONE_HINT}: L3)\n"
     );
 
     let pdf = container::make_sample_pdf("Mutual NDA between Alice and Bob");
@@ -2230,11 +2288,14 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
                 role: "Receiving Party".into(),
                 order: 2,
                 // Bob's slot asks for an organization identity of example.com (L3): his
-                // company's Google Workspace account, not a personal one.
+                // company's Google Workspace account, not a personal one; and a code texted to
+                // his phone (envelope schema 17).
                 identity_policy: IdentityPolicy {
                     required_domain: Some("example.com".into()),
                     min_level: Level::L3,
-                    required_methods: vec![Method::Organization],
+                    required_methods: vec![Method::Organization, Method::Phone],
+                    phone_commitment: Some(demo_phone_terms().0),
+                    phone_hint: Some(demo_phone_terms().1),
                     ..consumer_policy(bob_email)
                 },
             },
@@ -2478,7 +2539,8 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
     );
 
     let bob_key = KeyPair::generate();
-    let bob_dev = mint_dev_identity(&bob_key, &sha256_hex(&after_alice), bob_email, true)?;
+    let bob_dev =
+        mint_dev_identity_with(&bob_key, &sha256_hex(&after_alice), bob_email, true, true)?;
     let mut bob_req = dev_sign_request(bob_dev);
     bob_req.field_values = vec![
         ("t2".into(), "Bob Builder Ltd".into()),
@@ -2714,7 +2776,13 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
                 handle: bob_email.into(),
                 role: "Customer".into(),
                 order: 1,
-                identity_policy: consumer_policy(bob_email),
+                // A code texted to Bob's phone (envelope schema 17).
+                identity_policy: IdentityPolicy {
+                    required_methods: vec![Method::Phone],
+                    phone_commitment: Some(demo_phone_terms().0),
+                    phone_hint: Some(demo_phone_terms().1),
+                    ..consumer_policy(bob_email)
+                },
             },
         ],
         fields: vec![
@@ -2771,7 +2839,7 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
     fs::write(dir.join("prepared-documents.pdf"), &prepared)?;
 
     let bob_key = KeyPair::generate();
-    let bob_dev = mint_dev_identity(&bob_key, &sha256_hex(&prepared), bob_email, false)?;
+    let bob_dev = mint_dev_identity_with(&bob_key, &sha256_hex(&prepared), bob_email, false, true)?;
     let mut bob_req = dev_sign_request(bob_dev);
     bob_req.field_values = vec![("bob-ref".into(), "PO-2026-118".into())];
     // Bob chooses three letters for his initials (signer-v1); Alice keeps the letters of her

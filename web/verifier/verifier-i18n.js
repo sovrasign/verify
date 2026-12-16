@@ -107,6 +107,11 @@
       identity: "{email} · identity provider: {provider}",
       identity_actor: "Through the app {app}, as the identity provider states",
       basis_email_code: "Email confirmed with a one-time code, {via}",
+      basis_account_session: "Signed in to their own account with {way} at {time}, {via}",
+      way_passkey: "a passkey",
+      way_email_code: "an email code",
+      way_sso: "single sign-on",
+      way_other: "an unspecified method",
       basis_account: "Verified with {provider}",
       basis_organization: "Verified with {org} sign-in ({provider})",
       basis_organization_plain: "Verified with an organization sign-in at {provider}",
@@ -252,6 +257,11 @@
       identity: "{email} · Identitätsanbieter: {provider}",
       identity_actor: "Über die App {app}, laut Identitätsanbieter",
       basis_email_code: "E-Mail mit einem Einmalcode bestätigt, {via}",
+      basis_account_session: "Um {time} mit {way} im eigenen Konto angemeldet, {via}",
+      way_passkey: "einem Passkey",
+      way_email_code: "einem E-Mail-Code",
+      way_sso: "Single Sign-on",
+      way_other: "einer nicht näher angegebenen Methode",
       basis_account: "Verifiziert mit {provider}",
       basis_organization: "Verifiziert mit der Anmeldung von {org} ({provider})",
       basis_organization_plain: "Verifiziert mit einer Organisationsanmeldung bei {provider}",
@@ -397,6 +407,11 @@
       identity: "{email} · proveedor de identidad: {provider}",
       identity_actor: "A través de la app {app}, según el proveedor de identidad",
       basis_email_code: "Correo confirmado con un código de un solo uso, {via}",
+      basis_account_session: "Sesión iniciada en su propia cuenta con {way} a las {time}, {via}",
+      way_passkey: "una llave de acceso",
+      way_email_code: "un código por correo electrónico",
+      way_sso: "inicio de sesión único",
+      way_other: "un método no especificado",
       basis_account: "Verificado con {provider}",
       basis_organization: "Verificado con el inicio de sesión de {org} ({provider})",
       basis_organization_plain: "Verificado con un inicio de sesión de organización en {provider}",
@@ -542,6 +557,11 @@
       identity: "{email} · fournisseur d'identité : {provider}",
       identity_actor: "Via l'application {app}, selon le fournisseur d'identité",
       basis_email_code: "E-mail confirmé par un code à usage unique, {via}",
+      basis_account_session: "Connexion à son propre compte avec {way} à {time}, {via}",
+      way_passkey: "une clé d’accès",
+      way_email_code: "un code par e-mail",
+      way_sso: "l’authentification unique",
+      way_other: "une méthode non précisée",
       basis_account: "Vérifié avec {provider}",
       basis_organization: "Vérifié avec la connexion {org} ({provider})",
       basis_organization_plain: "Vérifié avec une connexion d'organisation chez {provider}",
@@ -687,6 +707,11 @@
       identity: "{email} · provider di identità: {provider}",
       identity_actor: "Tramite l'app {app}, secondo il provider di identità",
       basis_email_code: "Email confermata con un codice monouso, {via}",
+      basis_account_session: "Accesso al proprio account con {way} alle {time}, {via}",
+      way_passkey: "una passkey",
+      way_email_code: "un codice via email",
+      way_sso: "il single sign-on",
+      way_other: "un metodo non specificato",
       basis_account: "Verificato con {provider}",
       basis_organization: "Verificato con l'accesso di {org} ({provider})",
       basis_organization_plain: "Verificato con un accesso aziendale presso {provider}",
@@ -832,6 +857,11 @@
       identity: "{email} · ID プロバイダー: {provider}",
       identity_actor: "アプリ {app} を通じて（ID プロバイダーの情報による）",
       basis_email_code: "ワンタイムコードでメールを確認、{via}",
+      basis_account_session: "{time} に {way} で自分のアカウントにサインイン、{via}",
+      way_passkey: "パスキー",
+      way_email_code: "メールのコード",
+      way_sso: "シングルサインオン",
+      way_other: "詳細不明の方法",
       basis_account: "{provider} で確認済み",
       basis_organization: "{org} のサインインで確認済み ({provider})",
       basis_organization_plain: "{provider} の組織サインインで確認済み",
@@ -977,6 +1007,11 @@
       identity: "{email} · ID 제공자: {provider}",
       identity_actor: "앱 {app}을(를) 통해(ID 제공자 제공 정보)",
       basis_email_code: "일회용 코드로 이메일 확인, {via}",
+      basis_account_session: "{time}에 본인 계정에 로그인(방법: {way}), {via}",
+      way_passkey: "패스키",
+      way_email_code: "이메일 코드",
+      way_sso: "통합 로그인(SSO)",
+      way_other: "명시되지 않은 방법",
       basis_account: "{provider}(으)로 확인됨",
       basis_organization: "{org} 로그인으로 확인됨 ({provider})",
       basis_organization_plain: "{provider}의 조직 로그인으로 확인됨",
@@ -1122,6 +1157,11 @@
       identity: "{email} · provedor de identidade: {provider}",
       identity_actor: "Por meio do app {app}, segundo o provedor de identidade",
       basis_email_code: "E-mail confirmado com um código de uso único, {via}",
+      basis_account_session: "Sessão iniciada na própria conta com {way} às {time}, {via}",
+      way_passkey: "uma chave de acesso",
+      way_email_code: "um código por e-mail",
+      way_sso: "login único",
+      way_other: "um método não especificado",
       basis_account: "Verificado com {provider}",
       basis_organization: "Verificado com o login de {org} ({provider})",
       basis_organization_plain: "Verificado com um login de organização em {provider}",
@@ -1267,6 +1307,11 @@
       identity: "{email} · поставщик удостоверений: {provider}",
       identity_actor: "Через приложение {app} (по данным поставщика удостоверений)",
       basis_email_code: "Почта подтверждена одноразовым кодом, {via}",
+      basis_account_session: "Вход в собственную учётную запись с помощью {way} в {time}, {via}",
+      way_passkey: "ключа доступа",
+      way_email_code: "кода по электронной почте",
+      way_sso: "единого входа",
+      way_other: "неуточнённого способа входа",
       basis_account: "Подтверждено через {provider}",
       basis_organization: "Подтверждено входом через {org} ({provider})",
       basis_organization_plain: "Подтверждено входом организации через {provider}",
@@ -1412,6 +1457,11 @@
       identity: "{email} · 身份提供方：{provider}",
       identity_actor: "通过应用 {app}（据身份提供方声明）",
       basis_email_code: "已通过一次性验证码确认邮箱，{via}",
+      basis_account_session: "已于 {time} 通过 {way} 登录本人账户，{via}",
+      way_passkey: "通行密钥",
+      way_email_code: "邮件验证码",
+      way_sso: "单点登录",
+      way_other: "未注明的方式",
       basis_account: "已通过 {provider} 验证",
       basis_organization: "已通过 {org} 登录验证（{provider}）",
       basis_organization_plain: "已通过 {provider} 的组织登录验证",
@@ -1531,6 +1581,12 @@
     switch (b.method) {
       case "email-code":
         return t(lang, "basis_email_code", { via });
+      case "account-session":
+        return t(lang, "basis_account_session", {
+          way: signInWay(lang, b.sign_in),
+          time: b.sign_in ? new Date(b.sign_in.auth_time * 1000).toISOString().replace(/\.\d+Z$/, "Z") : "?",
+          via,
+        });
       case "account":
         return t(lang, "basis_account", { provider });
       case "organization":
@@ -1546,6 +1602,20 @@
       default:
         return t(lang, "basis_other", { method: b.method, provider });
     }
+  }
+
+  /**
+   * How the member signed in to their account, from an account-session basis's `amr` (envelope
+   * schema 17, "Sign it myself"): the provider's name, or the kind of sign-in in words.
+   */
+  function signInWay(lang, signIn) {
+    const amr = (signIn && signIn.amr) || [];
+    const names = { "fed-microsoft": "Microsoft", "fed-google": "Google", "fed-apple": "Apple" };
+    for (const a of amr) if (names[a]) return names[a];
+    if (amr.includes("passkey")) return t(lang, "way_passkey");
+    if (amr.includes("otp")) return t(lang, "way_email_code");
+    if (amr.includes("sso")) return t(lang, "way_sso");
+    return t(lang, "way_other");
   }
 
   /** The level badge ("L2 Account") and its long form ("Assurance level 2 of 5"). */

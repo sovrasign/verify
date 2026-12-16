@@ -14,6 +14,37 @@ While a version is being prepared its heading says `unreleased`; tagging it give
 
 ## [0.3.0] - unreleased
 
+- One sign-in for "Sign it myself", and phone codes confirmed at opening (Run 72). A new
+  assessment method `account-session` (L1): a token whose `acr` is
+  `urn:signpdf:acr:account-session`, the signing service's word that the person who prepared the
+  document is signing it in the same browser session as their account. Its `amr` and
+  `auth_time` (both required) give the account's last real sign-in; the basis carries them as
+  `sign_in` and reads "signed in to their own account at {issuer} with Microsoft, at {time}".
+  It is L1 whoever issued it, because a verifier can check only the service's key, not the
+  provider sign-in behind it. The engine takes it only in an `opening-v1` record whose exchange
+  has the new `via` `app-session` (window from the token's `iat`; `auth_time` at most 12 hours
+  before it), for the preparer's own account (issuer and `sub` of the preparer token,
+  `opening_recipient` otherwise), and refuses it at signing. A slot that requires `phone` may
+  now be confirmed at opening (no longer `opening_not_allowed`): the phone attestation carries
+  the opening nonce and, in an `opening-v1` record, is held to the signature's time (issued at
+  most 600 seconds before `signed_at`) instead of the ID token's. The verifier page says the new
+  basis in its ten languages. Pre-release formats: no reader of an earlier build is kept
+  compatible. `spec/envelope-format.md` §5.4, §5.5; `docs/SECURITY_MODEL.md` §5.
+- Phone codes (Run 72). Envelope schema version 17 adds a slot policy's `phone_commitment`
+  (base64url SHA-256 of a salt the signing service keeps and the E.164 number, 32 bytes) and
+  `phone_hint` (the last two digits), and a signature record's `attestations`: compact ES256 JWS
+  (`typ` `signpdf-phone+jwt`) from the signing service's identity provider, saying the signer
+  entered a code sent by text message to that number, bound to the signature by the ID token's
+  `nonce`. `Method::Phone` is now checked by this build: `prepare` accepts a slot that requires
+  `phone` with both members (and refuses them on any other slot) and writes version 17 only for
+  such a document; `sign` embeds `SignRequest::attestations` and refuses one with another nonce.
+  The verifier counts an attestation only from an issuer its trust store lists with the new
+  `attests: ["phone"]`, signed by a key pinned for it, for a trusted audience, inside the
+  token's and the signature's time window, for the slot's commitment and hint; it then adds the
+  basis `phone` ("phone ending 42 confirmed by text message, attested by ...", L3 with an L1 or
+  L2 sign-in). An invalid one adds nothing and is the new warning `phone_attestation_invalid`.
+  Documents of versions 3 to 16 verify unchanged. Spec revision 17.0,
+  `docs/SECURITY_MODEL.md` §5.
 - Smart fields (Run 71). Envelope schema version 16 adds three prepared members to a field:
   `name` (how people call it), `condition` (the field shows only when tests on the answers of
   its own or earlier signers hold: ticked, is, is one of, filled in, more than ...; `all` or

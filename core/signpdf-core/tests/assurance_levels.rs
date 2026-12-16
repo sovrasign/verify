@@ -5,7 +5,8 @@
 //!   provider L2, an organization identity L3. The slot's requirement is never taken for it.
 //! - A slot requires a level (`min_level`) and evidence (`required_methods`). The engine refuses
 //!   to sign below them; the verifier reports a signature below them as `insufficient-level`.
-//! - Prepare refuses a slot no signature this build checks could fill (L4, L5, phone, ...).
+//! - Prepare refuses a slot no signature this build checks could fill (L4, L5, an identity
+//!   document, ...). A phone code is checked from envelope schema 17 (tests/phone_attestation.rs).
 //!
 //! See docs/SECURITY_MODEL.md §3.
 
@@ -190,7 +191,6 @@ fn prepare_refuses_a_slot_no_signature_could_fill() {
     for (level, methods, what) in [
         (Level::L4, vec![], "L4"),
         (Level::L5, vec![], "L5"),
-        (Level::L1, vec![Method::Phone], "phone"),
         (Level::L2, vec![Method::IdDocument], "id-document"),
         (Level::L1, vec![Method::Qualified], "qualified"),
     ] {

@@ -1,9 +1,9 @@
 # SignPDF envelope format
 
 **Status:** experimental until the first hosted release (§13.1); open items in §14.
-**Envelope schema version:** 16 (the newest this specification describes).
+**Envelope schema version:** 17 (the newest this specification describes).
 **Oldest supported version:** 3.
-**Specification revision:** 16.0 (2026-12-15).
+**Specification revision:** 17.0 (2026-12-15).
 **Licence:** this text is licensed under CC BY 4.0 (`LICENSES/CC-BY-4.0.txt`); the test vectors
 it refers to are CC0 (`LICENSES/CC0-1.0.txt`).
 **Copyright:** 2026 Sovrasign LLC and contributors.
@@ -163,10 +163,11 @@ timestamp; their record's `signed_prefix_len` then includes it.
 
 ## 4. The envelope
 
-### 4.1 Members (schema version 16)
+### 4.1 Members (schema version 17)
 
-Version 16 has the members of version 15, with the fields' `name`, `condition` and `prefill`
-(§4.10). Version 15 has the members of version 14, with `test` (§4.9). Version 14 has the members of version 13, with the prepared `opening` terms, the slot policy's
+Version 17 has the members of version 16, with the slot policy's `phone_commitment` and
+`phone_hint` (§5.3) and the records' `attestations` (§5.5, §6.1). Version 16 has the members of version 15,
+with the fields' `name`, `condition` and `prefill` (§4.10). Version 15 has the members of version 14, with `test` (§4.9). Version 14 has the members of version 13, with the prepared `opening` terms, the slot policy's
 `pin` and `confirm_at_signing` (§5.3) and the records' `binding` (§5.4, §6.1). Version 13 has the members of version 12, with attachment fields (§4.4, §7.3). Version 12 has the members of version 11, with the initials rule `signer-v1` and the signature
 record's `initials` (§4.6, §6.1). Version 11 has the members of version 10; it changes only what
 the engine draws (§4.8).
@@ -548,6 +549,14 @@ token whose `iss` and `sub` equal the pin, in both binding modes (`recipient_pin
 changed since. The token MUST still carry a verified email. An older version holding `pin`,
 `confirm_at_signing`, `opening` or a `binding` is refused as malformed.
 
+From version 17 a policy whose `required_methods` holds `phone` MUST also carry
+`phone_commitment` (base64url without padding of 32 bytes: SHA-256 of a salt the signing
+service keeps, followed by the number in E.164 form) and `phone_hint` (the number's last two
+digits, `^[0-9]{2}$`), and a policy without `phone` MUST carry neither; a writer refuses any
+other combination. A writer uses version 17 only when a slot requires `phone`, so that verifiers
+of older versions refuse such a document (§13.2) instead of passing a slot they cannot check.
+An older version holding either member, or a record's `attestations`, is refused as malformed.
+
 ### 5.4 Confirmed at opening (`opening-v1`, version 14)
 
 From version 14 a signer revision is bound to its signer in one of two modes, named by the
@@ -562,7 +571,9 @@ Notation: `lp(x)` is the 4-byte big-endian length of `x` followed by `x`; `u64(t
 **Who may use it.** The envelope's `opening` terms MUST be present with `confirm_first` true,
 `policy.signature_timestamps` MUST be `required` (`opening_schema`), and the slot MUST NOT ask
 for a fresh check at signing: no `confirm_at_signing`, no `min_level` above L3, no
-`required_methods` `phone`, `id-document` or `qualified` (`opening_not_allowed`).
+`required_methods` `id-document` or `qualified` (`opening_not_allowed`). A slot that requires
+`phone` may use it: the record's phone attestation (§5.5) carries the opening nonce, so the code
+the signer entered before signing is bound to the same key K.
 
 **The binding.** `binding` has exactly `mode`, `tenant` (equal to `opening.tenant`), `challenge`
 (base64url, 32 bytes), `challenge_expires_at` (RFC 3339 to the second, `Z`), `exchange`
@@ -616,9 +627,15 @@ no clock come first, so that an integrity failure is never hidden behind a trust
    `opening_audience`; with an attestor the verifier does not list, the identity is untrusted
    instead); `nbf`, when present, is at or before the signing time; `auth_time` is
    present and no older than 30 days, and the email-code issuer's or a passkey's `amr` is the
-   one its profile names (`opening_auth_time`, `opening_token_invalid`);
-7. the signer is the invited one: the pin when the slot has one, else the slot's identity policy
-   (`opening_recipient`);
+   one its profile names (`opening_auth_time`, `opening_token_invalid`); a token whose `acr` is
+   `urn:signpdf:acr:account-session` comes only with the exchange's `via` `app-session`, and
+   that via only with such a token, which carries a non-empty `amr` (each value 1 to 64
+   characters of `a-z`, `0-9`, `-`, `_`) and an `auth_time` at most 43,200 seconds before its
+   `iat`, from an issuer the verifier's trust list knows as `email-code` (a signing service's own
+   sign-in, never an `account` or `organization` provider) (`opening_token_invalid`);
+7. the signer is the invited one: the pin when the slot has one, else the slot's identity policy;
+   with `via` `app-session`, also the account that prepared the document: the token's issuer
+   and `sub` are those of the preparer's token (`opening_recipient`);
 8. the manifest's JWS verifies under a key the verifier's trust list holds for the prepared
    attestor (§9.1 `attestors`); an unknown attestor is a trust result, `identity_unknown_attestor`,
    not an integrity failure; a key that does not verify is `opening_manifest_invalid`;
@@ -634,6 +651,51 @@ no clock come first, so that an integrity failure is never hidden behind a trust
 The revision itself is then held to the closed set of §7.3 (`opening_increment_not_allowed`).
 The result reports `binding`: the mode, the confirmation time and its basis, the method, and
 the timestamp's time, with `timing` `after` or `within-clock-tolerance`.
+
+### 5.5 Phone codes (`phone`, version 17)
+
+A slot that requires `phone` (§5.3) is filled only with evidence that the signer entered a code
+sent by text message to the number the sender gave: a **phone attestation** in the record's
+`attestations` (§6.1). The number is never in the document: the slot holds its commitment and
+its last two digits, and the signing service keeps the salt. An attestation is a compact JWS:
+
+| Part | Value |
+| --- | --- |
+| header | `alg` `ES256`, `typ` `signpdf-phone+jwt`, `kid`: the issuer's key, the key and JWKS of its ID tokens |
+| `iss` | the attesting issuer |
+| `aud` | a string or an array: the application (as for ID tokens, §5.2) |
+| `iat`, `exp` | Unix times; `exp − iat` is at most 600 (the reference issuer uses exactly 600) |
+| `nonce` | exactly the `nonce` of the record's ID token, which binds it to this document, revision and key |
+| `jti` | a random identifier |
+| `channel` | `sms` |
+| `phone_commitment`, `phone_hint` | the slot's |
+
+It names no `sub`: the nonce binds it, and the ID token may come from another issuer. A writer
+refuses an attestation whose `nonce` is not its ID token's. A verifier counts an attestation
+only when all of these hold:
+
+1. its issuer is listed in the trust store with `attests` holding `phone` (§9.1); a test issuer
+   only when the store lists it so, and the bundled development issuer only with
+   `allow_insecure_dev_issuer`;
+2. the JWS verifies under a key the store pins for that issuer (looked up by `kid`; the record's
+   `idp_jwk` when the same issuer signed the ID token), for an `aud` the store trusts for it,
+   inside the key's validity window at `iat` (with trusted time where the window or the issuer
+   requires it, as for ID tokens); `typ` is `signpdf-phone+jwt` and `alg` `ES256`; the
+   algorithm policy (§8.3) accepts it;
+3. `channel` is `sms`, `nonce` equals the ID token's, `0 < exp − iat ≤ 600`, `iat` is at most
+   600 seconds after the record's `signed_at` and within 600 seconds of the ID token's `iat`
+   (for an `opening-v1` record, §5.4, whose token may be up to the opening window older than
+   the signature: at most 600 seconds before `signed_at` instead), and the signing time (§8.1)
+   is at most 300 seconds after `exp`;
+4. `phone_commitment` and `phone_hint` equal the slot's.
+
+A valid attestation adds the basis `{method: phone, issuer, phone_hint}` (described as "phone
+ending 42 confirmed by text message, attested by {issuer}"): an L1 or L2 sign-in with it reaches
+L3. An invalid one adds nothing and is reported as the warning `phone_attestation_invalid`; a slot
+that requires `phone` is then not met (`identity_insufficient_level`). The trust rests on the
+attesting issuer's key: a verifier cannot check the number, only that the issuer vouched for a
+code sent to the number behind the commitment, which only the service that holds the salt can
+reveal.
 
 ## 6. Signature records and the audit log
 
@@ -658,6 +720,7 @@ Each signer revision appends one record:
 | `drawing` | from version 6, OPTIONAL: `{"kind": "drawn", "strokes": …}` or `{"kind": "typed", "paths": …}`, what the box shows beside the caption (§7.3) |
 | `binding` | from version 14, OPTIONAL: how the token is bound to the revision (§5.4); absent means `document` |
 | `initials` | from version 12: the initials the signer chose (`signer-v1`, §4.6), present exactly when the revision signs and the signer has a further `initials` field; absent before version 12 |
+| `attestations` | from version 17, OPTIONAL: array of compact JWS strings, the phone attestations of §5.5; omitted when empty |
 
 The record payload, signed by the ephemeral key, is the UTF-8 string:
 
@@ -835,7 +898,7 @@ A trust store is a JSON object:
 
 | Member | Meaning |
 | --- | --- |
-| `issuers` | array of `{issuer, name, jwks_uri?, keys, audiences, requires_trusted_time?, kind?}`; `keys` are JWKs (RFC 7517) that MAY carry `not_before`, `not_after`, `distrusted_after` (RFC 3339) and the informational `first_seen`, `last_seen`; `audiences` are the applications (`aud`) accepted for the issuer, an empty list accepting none; `kind` is `email-code`, `account` or `organization` |
+| `issuers` | array of `{issuer, name, jwks_uri?, keys, audiences, requires_trusted_time?, kind?, attests?}`; `keys` are JWKs (RFC 7517) that MAY carry `not_before`, `not_after`, `distrusted_after` (RFC 3339) and the informational `first_seen`, `last_seen`; `audiences` are the applications (`aud`) accepted for the issuer, an empty list accepting none; `kind` is `email-code`, `account` or `organization`; `attests` lists what else the issuer is trusted to attest with those keys and audiences, today only `phone` (§5.5), absent meaning nothing; merging two stores keeps what either lists |
 | `test_issuers` | OPTIONAL array of the same shape: the **test issuers** (below); only `issuer` is read |
 | `tsa_anchors` | array of base64 DER certificates: the roots of trusted time-stamp authorities |
 | `tsa_distrusted` | OPTIONAL array of `{cert_sha256, distrusted_after, name?}`: a timestamp whose chain holds the certificate with that SHA-256 (hex of its DER) and whose `genTime` is at or after `distrusted_after` (RFC 3339) is **not trusted** (warning `tsa_distrusted`); earlier ones still are. A chain certificate matches when its DER, or its other valid encoding (an ECDSA signature `(r, s)` as `(r, n - s)`), has that SHA-256; a certificate whose outer `signatureAlgorithm` differs from `tbsCertificate.signature` is refused. Merging two stores keeps the earlier time |
@@ -903,7 +966,8 @@ Given a PDF and a trust store, a conforming verifier:
 4. Checks revision 0 (§7.1), then each later revision in order against the one before it
    (§7.2, §7.3), and each document-timestamp increment (§3.4).
 5. Checks the audit log (§6.2) and every signature record (§6.1).
-6. Evaluates time (§8) and each identity against the trust store (§9.1) and its slot (§5.3).
+6. Evaluates time (§8) and each identity against the trust store (§9.1) and its slot (§5.3),
+   with the evidence of its record's attestations (§5.5).
 7. Reports: `integrity_ok` is true when steps 1 to 5 found nothing and the order, expiry and
    identity-policy rules hold; `identities_trusted` when every identity is trusted;
    `valid = integrity_ok && identities_trusted`.
@@ -1015,6 +1079,7 @@ experimental version may change in place and its corpus fixtures are then replac
 | 14 | confirmed at opening: the `opening` terms and the records' `binding` (`opening-v1`, §5.4), the slot's `pin` and `confirm_at_signing` (§5.3), the record payload `v3` (§6.1) and the closed set of a signer's increment in both modes (§7.3) |
 | 15 | test documents: `test`, the test stamp on every page (§4.9) |
 | 16 | smart fields: the fields' `name`, `condition` (hidden fields keep no value) and `prefill` (§4.10) |
+| 17 | phone codes: the slot policy's `phone_commitment` and `phone_hint` (§5.3), the records' `attestations` and the trust store's `attests` (§5.5, §9.1); written only when a slot requires `phone` |
 
 ### 13.2 Unknown versions
 
@@ -1134,7 +1199,7 @@ every code there is listed here.
 | `test_document` | Test document: not a legal signature. It was signed in a test environment. |
 | `test_stamp_mismatch` | A page has no test stamp, or one that is not the one the engine draws. |
 
-### Warnings (11 codes)
+### Warnings (12 codes)
 
 | Code | English fallback |
 | --- | --- |
@@ -1149,6 +1214,7 @@ every code there is listed here.
 | `consent_after_signature` | A signer's consent to electronic records is dated after their signature. |
 | `timestamp_algorithm` | A timestamp relies on an algorithm the algorithm policy limits. |
 | `tsa_distrusted` | A timestamp comes from a time-stamp authority the trust list distrusts from that time: it is not used as trusted time. |
+| `phone_attestation_invalid` | A signer's phone confirmation cannot be checked, so it does not count. |
 
 ### Engine errors (10 codes)
 

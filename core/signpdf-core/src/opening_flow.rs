@@ -121,9 +121,11 @@ fn slot_problem(slot: &Signer) -> Option<String> {
             slot.id
         ));
     }
+    // A phone code is proven by the phone attestation the record carries, bound to the
+    // opening's key through the opening nonce (Run 72): it needs no confirmation at signing.
     if p.required_methods
         .iter()
-        .any(|m| matches!(m, Method::Phone | Method::IdDocument | Method::Qualified))
+        .any(|m| matches!(m, Method::IdDocument | Method::Qualified))
     {
         return Some(format!(
             "slot '{}' requires an extra check at signing",
@@ -489,6 +491,7 @@ fn rebuild(
         utc_offset_minutes: rec.utc_offset.as_deref().and_then(dates::parse_utc_offset),
         esign_consent: entry.esign_consent.clone(),
         initials: rec.initials.clone(),
+        attestations: rec.attestations.clone(),
         ..Default::default()
     };
     match &rec.drawing {
@@ -669,9 +672,12 @@ pub(super) fn opening_signer(
     .map_err(refuse)?;
     // The level the slot asks for, as a verifier without a trust store computes it.
     let slot = env.signer(&signer_id).expect("checked above");
-    assess(&TrustStore::empty(), &checked.token.identity)
-        .meets(&slot.identity_policy)
-        .map_err(|why| refuse(OpeningFail(m::OPENING_RECIPIENT, why)))?;
+    super::signing_assessment(
+        &checked.token.identity,
+        &request.attestations,
+        &slot.identity_policy,
+    )
+    .map_err(|why| refuse(OpeningFail(m::OPENING_RECIPIENT, why)))?;
     Ok(SignerProof {
         identity: checked.token.identity,
         signer_id,
@@ -1105,6 +1111,19 @@ pub(super) fn check_opening(
     }
     if let Err(why) = token.identity.satisfies(policy) {
         return fail(m::OPENING_RECIPIENT, why);
+    }
+    // 10 (app session). "Sign it myself" only: the app-session token names the account that
+    // prepared the document, at the same issuer as the preparer token.
+    if exchange.via == op::VIA_APP_SESSION {
+        let preparer_sub = crate::oidc::peek_subject(&i.env.created_by_id_token);
+        if token.identity.issuer != i.env.created_by_issuer
+            || preparer_sub.as_deref() != Some(token.identity.subject.as_str())
+        {
+            return fail(
+                m::OPENING_RECIPIENT,
+                "an app-session confirmation is only for the account that prepared the document",
+            );
+        }
     }
 
     if let Some(v) = verify {
