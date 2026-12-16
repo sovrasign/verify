@@ -304,7 +304,7 @@ fn opening_input(
         .unwrap_or_else(|_| ("0".repeat(64), "0".repeat(64)));
     let iat = exchange.token_iat;
     let window_start = match (exchange.via.as_str(), exchange.token_auth_time) {
-        (VIA_CODE_EXCHANGE, _) | (_, None) => iat,
+        (VIA_CODE_EXCHANGE | VIA_APP_SESSION, _) | (_, None) => iat,
         (_, Some(at)) => iat.min(at),
     };
     let finish = t - 30;
@@ -1384,4 +1384,269 @@ fn a_microsoft_token_without_email_verified_signs_when_the_exchange_records_it_v
         ),
         "opening_exchange_mismatch",
     );
+}
+
+// --- Run 72: "Sign it myself" with the account session, and a phone slot with the grant ----------
+
+/// Slot `s1` is the preparer's own ("Sign it myself"), and asks for a phone code.
+fn own_world(phone: bool) -> World {
+    let mut s1 = consumer_policy("preparer@example.com");
+    if phone {
+        s1.required_methods = vec![signpdf_core::Method::Phone];
+        s1.phone_commitment = Some(phone_commitment());
+        s1.phone_hint = Some("42".into());
+    }
+    let mut w = world(Terms {
+        s1,
+        ..Terms::default()
+    });
+    w.trust.set_attests(ISSUER, vec!["phone".into()]).unwrap();
+    // The issuer plays the service's own sign-in here, as the hosted trust store has it (no kind
+    // stored: an email-code issuer); the bundled test issuer is otherwise an account provider.
+    w.trust
+        .set_issuer_kind(ISSUER, Some(signpdf_core::oidc::IssuerKind::EmailCode))
+        .unwrap();
+    w
+}
+
+fn phone_commitment() -> String {
+    signpdf_core::phone::commitment_of(b"0123456789abcdef", "+15095550142")
+}
+
+/// The service's account-session token: the account's last real sign-in, with Microsoft an hour
+/// before.
+fn account_session(p: &mut Parts) {
+    p.token["acr"] = json!(signpdf_core::oidc::ACR_ACCOUNT_SESSION);
+    p.token["amr"] = json!(["fed-microsoft"]);
+    p.token["auth_time"] = json!(p.t - 3600);
+}
+
+fn via_app_session(e: &mut OpeningExchange) {
+    e.via = VIA_APP_SESSION.into();
+}
+
+/// A phone attestation for the opening nonce `nonce`, issued now.
+fn phone_attestation(nonce: &str, iat: i64) -> String {
+    shared_es256().mint_typed(
+        signpdf_core::phone::PHONE_ATTESTATION_TYP,
+        json!({
+            "iss": ISSUER, "aud": AUDIENCE, "iat": iat, "exp": iat + 600, "nonce": nonce,
+            "jti": "6f1c2a3b-4d5e-4f60-8172-8394a5b6c7d8", "channel": "sms",
+            "phone_commitment": phone_commitment(), "phone_hint": "42",
+        }),
+    )
+}
+
+/// Sign `email`'s slot `s1` confirmed at opening, with `tw`, a phone attestation when `phone`
+/// gives its issue time, and timestamp it at the parts' S.
+fn own_signs(
+    w: &World,
+    email: &str,
+    tw: &Tweaks,
+    phone: Option<i64>,
+) -> signpdf_core::Result<(Vec<u8>, Parts)> {
+    let key = KeyPair::generate();
+    let mut p = parts(w, "s1", email, &key.public_sec1(), tw);
+    let input = opening_input(w, &mut p, &values_only(), IntentAction::Sign, tw);
+    let mut request = alice_request(input);
+    if let Some(iat) = phone {
+        let nonce = p.token["nonce"].as_str().unwrap().to_string();
+        request.attestations = vec![phone_attestation(&nonce, iat)];
+    }
+    let signed = sign_for_timestamp(&w.prepared, &key, &request)?;
+    let s = p.s;
+    Ok((stamp_at(w, &signed, s), p))
+}
+
+fn own_tweaks() -> Tweaks<'static> {
+    Tweaks {
+        token: Some(&account_session),
+        exchange: Some(&via_app_session),
+        ..Tweaks::default()
+    }
+}
+
+#[test]
+fn sign_it_myself_with_the_account_session_verifies_and_says_how() {
+    let w = own_world(false);
+    let (signed, _) = own_signs(&w, "preparer@example.com", &own_tweaks(), None).unwrap();
+    let r = verify(&signed, &w.trust).unwrap();
+    let s = &r.signatures[0];
+    assert!(s.valid, "{:?}", r.messages);
+    assert_eq!(s.binding.mode, BINDING_OPENING_V1);
+    let b = &s.basis[0];
+    assert_eq!(b.method, signpdf_core::Method::AccountSession);
+    assert_eq!(b.method.level(), signpdf_core::Level::L1);
+    let sign_in = b.sign_in.as_ref().expect("the sign-in behind the session");
+    assert_eq!(sign_in.amr, vec!["fed-microsoft".to_string()]);
+    let text = b.describe();
+    assert!(
+        text.starts_with("signed in to their own account at ") && text.contains("with Microsoft"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_account_session_is_only_for_the_account_that_prepared_it() {
+    // Alice's slot, with an account-session token for Alice: refused, whatever the email says.
+    let w = world(Terms::default());
+    assert_refused(alice_signs(&w, &own_tweaks()), "opening_recipient");
+}
+
+#[test]
+fn the_account_session_needs_its_own_via_and_the_via_its_token() {
+    let w = own_world(false);
+    // An account-session token sent as a provider code exchange.
+    let session_only = Tweaks {
+        token: Some(&account_session),
+        ..Tweaks::default()
+    };
+    assert!(own_signs(&w, "preparer@example.com", &session_only, None).is_err());
+    // The app-session via with a plain provider token.
+    let via_only = Tweaks {
+        exchange: Some(&via_app_session),
+        ..Tweaks::default()
+    };
+    assert!(own_signs(&w, "preparer@example.com", &via_only, None).is_err());
+}
+
+#[test]
+fn the_account_session_needs_its_sign_in_and_a_recent_one() {
+    let w = own_world(false);
+    let no_amr = |p: &mut Parts| {
+        account_session(p);
+        p.token["amr"] = json!([]);
+    };
+    let stale = |p: &mut Parts| {
+        account_session(p);
+        p.token["auth_time"] = json!(p.t - 100 - APP_SESSION_MAX_AGE_SECS - 1);
+    };
+    let no_time = |p: &mut Parts| {
+        account_session(p);
+        p.token.as_object_mut().unwrap().remove("auth_time");
+    };
+    // A blank or free-text `amr` says nothing about how (second-model security review, B3).
+    let blank_amr = |p: &mut Parts| {
+        account_session(p);
+        p.token["amr"] = json!([""]);
+    };
+    let prose_amr = |p: &mut Parts| {
+        account_session(p);
+        p.token["amr"] = json!(["Signed in with an approved method"]);
+    };
+    for f in [
+        &no_amr as &dyn Fn(&mut Parts),
+        &stale as &dyn Fn(&mut Parts),
+        &no_time as &dyn Fn(&mut Parts),
+        &blank_amr as &dyn Fn(&mut Parts),
+        &prose_amr as &dyn Fn(&mut Parts),
+    ] {
+        let tw = Tweaks {
+            token: Some(f),
+            exchange: Some(&via_app_session),
+            ..Tweaks::default()
+        };
+        assert!(own_signs(&w, "preparer@example.com", &tw, None).is_err());
+    }
+}
+
+#[test]
+fn the_account_session_comes_only_from_a_services_own_sign_in() {
+    // The preparer's issuer known as an account provider (like Google or Microsoft): its token
+    // cannot claim the service's app session, even for the preparer's own account (second-model
+    // security review, B2).
+    let mut w = own_world(false);
+    w.trust
+        .set_issuer_kind(ISSUER, Some(signpdf_core::oidc::IssuerKind::Account))
+        .unwrap();
+    let (signed, _) = own_signs(&w, "preparer@example.com", &own_tweaks(), None).unwrap();
+    let r = verify(&signed, &w.trust).unwrap();
+    assert!(!r.signatures[0].valid);
+    assert!(
+        r.messages
+            .iter()
+            .any(|m| m.contains("only from a signing service's own sign-in")),
+        "{:?}",
+        r.messages
+    );
+    // The same issuer as an email-code issuer (a signing service's own sign-in): it can.
+    w.trust
+        .set_issuer_kind(ISSUER, Some(signpdf_core::oidc::IssuerKind::EmailCode))
+        .unwrap();
+    let (signed, _) = own_signs(&w, "preparer@example.com", &own_tweaks(), None).unwrap();
+    assert!(verify(&signed, &w.trust).unwrap().signatures[0].valid);
+}
+
+#[test]
+fn an_account_session_token_does_not_sign_at_signing() {
+    // The document mode (a sign-in at signing): the session is the service's word alone and the
+    // engine only takes it inside an opening record.
+    let pdf = container::make_sample_pdf("Own");
+    let (pkey, req) = prepare_request(
+        &pdf,
+        vec![spec("s1", "Me", "preparer@example.com", 1)],
+        vec![sig_field("f1", "s1", 0)],
+        SigningOrder::Sequential,
+    );
+    let prepared = prepare(&pdf, &req, &pkey).unwrap();
+    let key = KeyPair::generate();
+    let t = now();
+    let id_token = shared_es256().mint(json!({
+        "iss": ISSUER, "sub": "user|preparer@example.com", "aud": AUDIENCE,
+        "iat": t - 5, "exp": t + 3600, "auth_time": t - 600,
+        "email": "preparer@example.com", "email_verified": true,
+        "acr": signpdf_core::oidc::ACR_ACCOUNT_SESSION, "amr": ["fed-microsoft"],
+        "nonce": signpdf_core::compute_nonce(&key.public_sec1(), &sha256_hex(&prepared)),
+    }));
+    let request = SignRequest {
+        signer_id: "s1".into(),
+        id_token,
+        idp_jwk: serde_json::to_string(&shared_es256().jwk()).unwrap(),
+        audience: AUDIENCE.into(),
+        allowed_issuers: vec![ISSUER.into()],
+        ..Default::default()
+    };
+    let err = sign(&prepared, &key, &request).unwrap_err().to_string();
+    assert!(
+        err.contains("only through a confirmation at opening"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_phone_slot_signs_with_the_opening_grant_and_its_attestation() {
+    let w = own_world(true);
+    let now = now();
+    let (signed, _) = own_signs(&w, "preparer@example.com", &Tweaks::default(), Some(now)).unwrap();
+    let r = verify(&signed, &w.trust).unwrap();
+    let s = &r.signatures[0];
+    assert!(s.valid, "{:?}", r.messages);
+    assert_eq!(s.binding.mode, BINDING_OPENING_V1);
+    assert!(
+        s.basis
+            .iter()
+            .any(|b| b.method == signpdf_core::Method::Phone),
+        "{s:?}"
+    );
+    // The same with the account session ("Sign it myself" with a text code).
+    let (signed, _) = own_signs(&w, "preparer@example.com", &own_tweaks(), Some(now)).unwrap();
+    let r = verify(&signed, &w.trust).unwrap();
+    assert!(r.signatures[0].valid, "{:?}", r.messages);
+}
+
+#[test]
+fn a_phone_slot_with_the_grant_still_needs_its_code() {
+    let w = own_world(true);
+    // No attestation: the slot is not met and the engine refuses.
+    assert!(own_signs(&w, "preparer@example.com", &Tweaks::default(), None).is_err());
+    // An attestation issued long before the signature: it does not count.
+    let old = now() - 3600;
+    match own_signs(&w, "preparer@example.com", &Tweaks::default(), Some(old)) {
+        Err(_) => {}
+        Ok((signed, _)) => {
+            let r = verify(&signed, &w.trust).unwrap();
+            assert!(!r.valid, "an old phone code must not count");
+            assert!(codes(&r).iter().any(|c| c == "phone_attestation_invalid"));
+        }
+    }
 }

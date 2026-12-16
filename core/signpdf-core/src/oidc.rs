@@ -50,8 +50,9 @@ fn b64url(s: &str) -> Result<Vec<u8>> {
 /// | L4 | ID checked | L1–L3 plus an identity-document check |
 /// | L5 | Qualified | an eIDAS qualified electronic signature |
 ///
-/// This build computes L1–L3 ([`Level::HIGHEST_COMPUTED`]): the evidence for a phone code, L4
-/// and L5 (attestations and qualified certificates) comes with later schema versions. JSON:
+/// This build computes L1–L3 ([`Level::HIGHEST_COMPUTED`]); a phone code is carried by a phone
+/// attestation (envelope schema 17, [`crate::phone`]). The evidence for L4 and L5 (identity
+/// document attestations and qualified certificates) comes with later schema versions. JSON:
 /// `"L1"` … `"L5"`.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
@@ -114,13 +115,20 @@ impl std::fmt::Display for Level {
 pub enum Method {
     /// Control of the invited inbox, shown by a one-time code its provider sent there (L1).
     EmailCode,
+    /// The signer was signed in to their account at the signing service that prepared the
+    /// document (the same account that prepared it), and the service vouches for how and when
+    /// ([`SessionSignIn`]): "Sign it myself" confirmed at opening by the app session (L1, the
+    /// service's word alone, as for an email code). Carried by a token with
+    /// [`ACR_ACCOUNT_SESSION`], only through a confirmation at opening
+    /// ([`crate::opening::VIA_APP_SESSION`]).
+    AccountSession,
     /// A sign-in with an account provider, for a verified email (L2).
     Account,
     /// A sign-in with an organization identity: Google Workspace (`hd`), a Microsoft Entra
     /// organizational tenant, or an organization's own provider (L3).
     Organization,
     /// A code sent to the phone number the sender entered, on top of the sign-in (L3). Carried
-    /// by an attestation token, which a later schema version adds.
+    /// by a phone attestation in the signature record (envelope schema 17, [`crate::phone`]).
     Phone,
     /// An identity-document check with liveness, the name matched (L4). Carried by an
     /// attestation token, which a later schema version adds.
@@ -132,8 +140,9 @@ pub enum Method {
 
 impl Method {
     /// Every method, in ladder order.
-    pub const ALL: [Method; 6] = [
+    pub const ALL: [Method; 7] = [
         Method::EmailCode,
+        Method::AccountSession,
         Method::Account,
         Method::Organization,
         Method::Phone,
@@ -145,6 +154,7 @@ impl Method {
     pub fn as_str(self) -> &'static str {
         match self {
             Method::EmailCode => "email-code",
+            Method::AccountSession => "account-session",
             Method::Account => "account",
             Method::Organization => "organization",
             Method::Phone => "phone",
@@ -161,7 +171,9 @@ impl Method {
     /// The level this evidence reaches (a phone code counts on top of a sign-in).
     pub fn level(self) -> Level {
         match self {
-            Method::EmailCode => Level::L1,
+            // An app session is the signing service's word alone, as an email code is: a
+            // verifier cannot check the provider sign-in behind it.
+            Method::EmailCode | Method::AccountSession => Level::L1,
             Method::Account => Level::L2,
             Method::Organization | Method::Phone => Level::L3,
             Method::IdDocument => Level::L4,
@@ -169,12 +181,13 @@ impl Method {
         }
     }
 
-    /// Whether this build can find such evidence in a signature: the sign-in methods. Phone
-    /// codes, identity documents and qualified signatures come with later schema versions.
+    /// Whether this build can find such evidence in a signature: the sign-in methods and, from
+    /// envelope schema 17, a phone code ([`crate::phone`]). Identity documents and qualified
+    /// signatures come with later schema versions.
     pub fn checked_by_this_build(self) -> bool {
         matches!(
             self,
-            Method::EmailCode | Method::Account | Method::Organization
+            Method::EmailCode | Method::Account | Method::Organization | Method::Phone
         )
     }
 }
@@ -245,6 +258,41 @@ pub fn builtin_issuer_kind(iss: &str, tid: Option<&str>) -> Option<IssuerKind> {
 /// shows an email code and never more, whatever its issuer is recorded as.
 pub const ACR_EMAIL_OTP: &str = "urn:signpdf:acr:email-otp";
 
+/// The `acr` of a token a signing service issues from a member's live app session, for "Sign it
+/// myself" (the signer is the account that prepared the document). It shows that session
+/// ([`Method::AccountSession`]) and never more, whatever its issuer is recorded as; its `amr`
+/// says how the member signed in to the app and its `auth_time` when ([`SessionSignIn`]).
+pub const ACR_ACCOUNT_SESSION: &str = "urn:signpdf:acr:account-session";
+
+/// How and when a member signed in to their account at the signing service, as a token with
+/// [`ACR_ACCOUNT_SESSION`] states it: the `amr` values (`fed-microsoft`, `fed-google`,
+/// `passkey`, `email`, ...) and the `auth_time`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSignIn {
+    pub amr: Vec<String>,
+    pub auth_time: i64,
+}
+
+impl SessionSignIn {
+    /// The way in, in words: "Microsoft" for `fed-microsoft`, "a passkey", "an email code".
+    pub fn way(&self) -> String {
+        let first = self.amr.first().map(String::as_str).unwrap_or_default();
+        match first.strip_prefix("fed-") {
+            Some("google") => "Google".into(),
+            Some("microsoft") => "Microsoft".into(),
+            Some("apple") => "Apple".into(),
+            Some(other) => other.to_string(),
+            None => match first {
+                "passkey" => "a passkey".into(),
+                "otp" => "an email code".into(),
+                "sso" => "single sign-on".into(),
+                "" => "an unspecified method".into(),
+                other => other.to_string(),
+            },
+        }
+    }
+}
+
 /// One piece of evidence an assurance level rests on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Basis {
@@ -256,6 +304,13 @@ pub struct Basis {
     /// Workspace domain (`hd`) or Microsoft Entra tenant id (`tid`), when the token names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub organization: Option<String>,
+    /// For [`Method::Phone`]: the last two digits of the confirmed number, as the slot states
+    /// them ([`IdentityPolicy::phone_hint`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone_hint: Option<String>,
+    /// For [`Method::AccountSession`]: how and when the member signed in to the service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<SessionSignIn>,
 }
 
 impl Basis {
@@ -264,6 +319,14 @@ impl Basis {
         let by = &self.issuer;
         match (self.method, &self.organization) {
             (Method::EmailCode, _) => format!("email confirmed with a one-time code from {by}"),
+            (Method::AccountSession, _) => match &self.sign_in {
+                Some(s) => format!(
+                    "signed in to their own account at {by} with {}, at {}",
+                    s.way(),
+                    crate::opening::rfc3339_seconds(s.auth_time)
+                ),
+                None => format!("signed in to their own account at {by}"),
+            },
             (Method::Account, _) => format!("signed in with an account at {by}"),
             (Method::Organization, Some(org)) => {
                 format!("signed in with an organization identity at {by} ({org})")
@@ -271,7 +334,12 @@ impl Basis {
             (Method::Organization, None) => {
                 format!("signed in with an organization identity at {by}")
             }
-            (Method::Phone, _) => format!("phone confirmed with a code, attested by {by}"),
+            (Method::Phone, _) => match &self.phone_hint {
+                Some(hint) => {
+                    format!("phone ending {hint} confirmed by text message, attested by {by}")
+                }
+                None => format!("phone confirmed by text message, attested by {by}"),
+            },
             (Method::IdDocument, _) => format!("identity document checked, attested by {by}"),
             (Method::Qualified, _) => {
                 format!("qualified electronic signature, certificate by {by}")
@@ -288,6 +356,19 @@ pub struct Assessment {
 }
 
 impl Assessment {
+    /// This assessment with `more` evidence (a phone code on top of the sign-in): the level is
+    /// the highest any piece reaches.
+    pub fn with(mut self, more: impl IntoIterator<Item = Basis>) -> Self {
+        self.basis.extend(more);
+        self.level = self
+            .basis
+            .iter()
+            .map(|b| b.method.level())
+            .max()
+            .unwrap_or_default();
+        self
+    }
+
     /// Whether this meets a slot's [`IdentityPolicy::min_level`] and
     /// [`IdentityPolicy::required_methods`], with a reason when it does not.
     pub fn meets(&self, policy: &IdentityPolicy) -> std::result::Result<(), String> {
@@ -392,6 +473,16 @@ pub struct IdentityPolicy {
     /// binding modes: a verified email never overrides it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<SubjectPin>,
+    /// From envelope schema 17, with [`Method::Phone`] in `required_methods`: the commitment to
+    /// the phone number the code goes to, base64url (no padding) of SHA-256(salt ‖ E.164 number),
+    /// 32 bytes. The signing service keeps the salt; it is never in the document
+    /// ([`crate::phone`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone_commitment: Option<String>,
+    /// From envelope schema 17, with [`Method::Phone`]: the number's last two digits, shown to
+    /// the signer and in the report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone_hint: Option<String>,
 }
 
 /// Why a token does not fill a pinned slot ([`VerifiedIdentity::satisfies`]); verifiers report it
@@ -419,6 +510,8 @@ impl Default for IdentityPolicy {
             required_methods: Vec::new(),
             confirm_at_signing: false,
             pin: None,
+            phone_commitment: None,
+            phone_hint: None,
         }
     }
 }
@@ -446,6 +539,10 @@ struct IdentityPolicyJson {
     confirm_at_signing: Option<bool>,
     #[serde(default)]
     pin: Option<SubjectPin>,
+    #[serde(default)]
+    phone_commitment: Option<String>,
+    #[serde(default)]
+    phone_hint: Option<String>,
 }
 
 impl TryFrom<IdentityPolicyJson> for IdentityPolicy {
@@ -474,6 +571,8 @@ impl TryFrom<IdentityPolicyJson> for IdentityPolicy {
             required_methods: j.required_methods,
             confirm_at_signing: j.confirm_at_signing.unwrap_or(false),
             pin: j.pin,
+            phone_commitment: j.phone_commitment,
+            phone_hint: j.phone_hint,
         })
     }
 }
@@ -530,6 +629,28 @@ impl IdentityPolicy {
             ));
         }
         Ok(())
+    }
+
+    /// The phone terms of the slot (envelope schema 17): a slot that requires [`Method::Phone`]
+    /// states a well-formed [`IdentityPolicy::phone_commitment`] and
+    /// [`IdentityPolicy::phone_hint`], and a slot that does not states neither. Checked by
+    /// `prepare`.
+    pub fn check_phone_terms(&self) -> std::result::Result<(), String> {
+        let requires = self.required_methods.contains(&Method::Phone);
+        match (&self.phone_commitment, &self.phone_hint) {
+            (None, None) if !requires => Ok(()),
+            _ if !requires => Err(
+                "states a phone commitment or hint but does not require 'phone' evidence".into(),
+            ),
+            (Some(c), Some(h)) => {
+                crate::phone::check_commitment(c)?;
+                crate::phone::check_hint(h)
+            }
+            _ => Err(
+                "requires 'phone' evidence and must state both phone_commitment and phone_hint"
+                    .into(),
+            ),
+        }
     }
 
     /// Human-readable weaknesses of this policy ("identity theater" checks, V6): constraints so
@@ -661,6 +782,12 @@ struct IdTokenClaims {
     /// [`ACR_EMAIL_OTP`]). Only a string `acr` is read; any other form counts as none.
     #[serde(default, deserialize_with = "string_or_none")]
     acr: Option<String>,
+    /// How the user authenticated (`amr`); read for [`ACR_ACCOUNT_SESSION`] tokens only.
+    #[serde(default)]
+    amr: Option<serde_json::Value>,
+    /// When the user authenticated (`auth_time`); read for [`ACR_ACCOUNT_SESSION`] tokens only.
+    #[serde(default)]
+    auth_time: Option<serde_json::Value>,
     /// RFC 8693 `act` (actor): the party acting for the subject, such as the app a service
     /// prepared a document through. Read by [`actor_of`]: any other form refuses the token.
     #[serde(default)]
@@ -702,6 +829,58 @@ fn actor_of(act: Option<serde_json::Value>) -> Result<Option<TokenActor>> {
     }))
 }
 
+/// An app-session token ([`ACR_ACCOUNT_SESSION`]) signs only through a confirmation at opening
+/// ([`crate::opening::VIA_APP_SESSION`]), whose checks tie it to the account that prepared the
+/// document; a signature confirmed at signing (`document` binding) refuses it.
+pub fn refuse_session_outside_opening(
+    identity: &VerifiedIdentity,
+) -> std::result::Result<(), String> {
+    if identity.acr.as_deref() == Some(ACR_ACCOUNT_SESSION) {
+        return Err(
+            "an app-session token signs only through a confirmation at opening, not at signing"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// The [`SessionSignIn`] of a token with [`ACR_ACCOUNT_SESSION`]: its `amr` must be a non-empty
+/// list of strings and its `auth_time` an integer, or the token is refused (an app-session token
+/// that does not say how and when the member signed in shows nothing). `None` for other tokens.
+fn session_sign_in(
+    acr: Option<&str>,
+    amr: Option<serde_json::Value>,
+    auth_time: Option<serde_json::Value>,
+) -> Result<Option<SessionSignIn>> {
+    if acr != Some(ACR_ACCOUNT_SESSION) {
+        return Ok(None);
+    }
+    // Each value a short method identifier (`fed-microsoft`, `passkey`, ...): a blank or free-text
+    // value would pass as "how" while saying nothing, or put the issuer's prose in the report.
+    let amr: Vec<String> = match amr {
+        Some(serde_json::Value::Array(a)) => a
+            .into_iter()
+            .map(|v| v.as_str().filter(|s| is_amr_value(s)).map(str::to_string))
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let auth_time = auth_time.as_ref().and_then(serde_json::Value::as_i64);
+    match (amr.is_empty(), auth_time) {
+        (false, Some(auth_time)) => Ok(Some(SessionSignIn { amr, auth_time })),
+        _ => Err(oidc_err(
+            "an app-session token must say how (amr) and when (auth_time) the member signed in",
+        )),
+    }
+}
+
+/// An `amr` value an app-session token may carry: 1 to 64 characters of `a-z`, `0-9`, `-` and `_`.
+pub fn is_amr_value(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
+}
+
 /// A claim that counts only when it is a string.
 fn string_or_none<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -738,6 +917,10 @@ pub struct VerifiedIdentity {
     /// The token's `acr` (how the provider authenticated the user), when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acr: Option<String>,
+    /// For a token with [`ACR_ACCOUNT_SESSION`]: its `amr` and `auth_time`, how and when the
+    /// member signed in to the service. `None` for every other token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<SessionSignIn>,
     /// The token's RFC 8693 actor (`act`): who acted for the subject, when the provider says
     /// someone did ([`TokenActor`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -762,8 +945,10 @@ impl VerifiedIdentity {
     /// `acr` ([`ACR_EMAIL_OTP`]) shows an email code whatever its issuer is recorded as.
     pub fn assess(&self, kind: IssuerKind) -> Assessment {
         let email_code = self.acr.as_deref() == Some(ACR_EMAIL_OTP);
+        let session = self.acr.as_deref() == Some(ACR_ACCOUNT_SESSION);
         let organization = self.organization().map(str::to_string);
         let (method, organization) = match kind {
+            _ if session => (Method::AccountSession, None),
             IssuerKind::EmailCode => (Method::EmailCode, None),
             _ if email_code => (Method::EmailCode, None),
             IssuerKind::Organization => (Method::Organization, organization),
@@ -774,6 +959,8 @@ impl VerifiedIdentity {
             method,
             issuer: self.issuer.clone(),
             organization,
+            phone_hint: None,
+            sign_in: if session { self.sign_in.clone() } else { None },
         }];
         Assessment {
             level: basis
@@ -1138,6 +1325,7 @@ pub fn verify_id_token(
         hosted_domain: claims.hd,
         tenant_id: claims.tid,
         name: claims.name,
+        sign_in: session_sign_in(claims.acr.as_deref(), claims.amr, claims.auth_time)?,
         acr: claims.acr,
         actor: actor_of(claims.act)?,
     })
@@ -1207,6 +1395,19 @@ pub fn peek_issued_at(token: &str) -> Option<i64> {
     claims.iat
 }
 
+/// Read the **unverified** `sub` claim (to compare an app-session token's subject with the
+/// preparer token's, whose signature the verifier checks on its own).
+pub fn peek_subject(token: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct SubOnly {
+        #[serde(default)]
+        sub: Option<String>,
+    }
+    let payload = token.split('.').nth(1)?;
+    let claims: SubOnly = serde_json::from_slice(&b64url(payload).ok()?).ok()?;
+    claims.sub
+}
+
 /// Read the **unverified** `tid` claim, if present (for issuer-template trust lookups after the
 /// token's signature has been verified).
 pub fn peek_tenant(token: &str) -> Option<String> {
@@ -1218,6 +1419,19 @@ pub fn peek_tenant(token: &str) -> Option<String> {
     let payload = token.split('.').nth(1)?;
     let claims: TidOnly = serde_json::from_slice(&b64url(payload).ok()?).ok()?;
     claims.tid
+}
+
+/// Read the **unverified** `nonce` claim, if present (for comparing a phone attestation's nonce
+/// with an ID token's, [`crate::phone`]; both are verified on their own).
+pub fn peek_nonce(token: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct NonceOnly {
+        #[serde(default)]
+        nonce: Option<String>,
+    }
+    let payload = token.split('.').nth(1)?;
+    let claims: NonceOnly = serde_json::from_slice(&b64url(payload).ok()?).ok()?;
+    claims.nonce
 }
 
 /// A local, **untrusted** OpenID provider used only by tests, the CLI `demo`, and CI: it mints
@@ -1331,7 +1545,13 @@ pub mod testing {
 
         /// Mint a signed compact JWS over `claims`.
         pub fn mint(&self, claims: serde_json::Value) -> String {
-            let header = serde_json::json!({ "alg": self.alg(), "kid": self.kid(), "typ": "JWT" });
+            self.mint_typed("JWT", claims)
+        }
+
+        /// Mint a signed compact JWS over `claims` with header `typ` (a phone attestation is
+        /// `signpdf-phone+jwt`, [`crate::phone::PHONE_ATTESTATION_TYP`]).
+        pub fn mint_typed(&self, typ: &str, claims: serde_json::Value) -> String {
+            let header = serde_json::json!({ "alg": self.alg(), "kid": self.kid(), "typ": typ });
             let signing_input = format!(
                 "{}.{}",
                 b64url_encode(serde_json::to_vec(&header).unwrap().as_slice()),
@@ -1449,7 +1669,9 @@ mod tests {
             [Basis {
                 method: Method::Account,
                 issuer: ISS.into(),
-                organization: None
+                organization: None,
+                phone_hint: None,
+                sign_in: None,
             }]
         );
         assert_eq!(id.assess(IssuerKind::EmailCode).level, Level::L1);
@@ -1584,6 +1806,8 @@ mod tests {
                 method: Method::Account,
                 issuer: ISS.into(),
                 organization: None,
+                phone_hint: None,
+                sign_in: None,
             }],
         };
         let policy = |min_level, required_methods| IdentityPolicy {
@@ -1610,6 +1834,75 @@ mod tests {
         assert!(policy(Level::L1, vec![Method::IdDocument])
             .fillable_by_this_build()
             .is_err());
+        // From schema 17 a phone code is evidence this build checks.
+        assert!(policy(Level::L1, vec![Method::Phone])
+            .fillable_by_this_build()
+            .is_ok());
+    }
+
+    #[test]
+    fn a_phone_slot_states_a_commitment_and_a_hint_and_no_other_slot_does() {
+        let commitment = crate::phone::commitment_of(&[7u8; 16], "+15095550142");
+        let phone = |c: Option<&str>, h: Option<&str>| IdentityPolicy {
+            required_methods: vec![Method::Phone],
+            phone_commitment: c.map(str::to_string),
+            phone_hint: h.map(str::to_string),
+            ..Default::default()
+        };
+        assert!(IdentityPolicy::default().check_phone_terms().is_ok());
+        assert!(phone(Some(&commitment), Some("42"))
+            .check_phone_terms()
+            .is_ok());
+        for (c, h, why) in [
+            (None, None, "both"),
+            (Some(commitment.as_str()), None, "both"),
+            (None, Some("42"), "both"),
+            (Some("AAAA"), Some("42"), "32 bytes"),
+            (Some(&commitment[..40]), Some("42"), "32 bytes"),
+            (Some("not base64url!"), Some("42"), "base64url"),
+            (Some(&format!("{commitment}=")), Some("42"), "base64url"),
+            (Some(&commitment), Some("4"), "two digits"),
+            (Some(&commitment), Some("421"), "two digits"),
+            (Some(&commitment), Some("4a"), "two digits"),
+            (Some(&commitment), Some("٤٢"), "two digits"),
+        ] {
+            let err = phone(c, h).check_phone_terms().unwrap_err();
+            assert!(err.contains(why), "{c:?} {h:?}: {err}");
+        }
+        // Phone terms on a slot that does not require a phone code.
+        for (c, h) in [(Some(commitment.clone()), None), (None, Some("42".into()))] {
+            let p = IdentityPolicy {
+                phone_commitment: c,
+                phone_hint: h,
+                ..Default::default()
+            };
+            assert!(p
+                .check_phone_terms()
+                .unwrap_err()
+                .contains("does not require"));
+        }
+        // JSON: both members read and are written only when set.
+        let p = phone(Some(&commitment), Some("42"));
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(json["phone_hint"], "42");
+        assert_eq!(serde_json::from_value::<IdentityPolicy>(json).unwrap(), p);
+        let plain = serde_json::to_value(IdentityPolicy::default()).unwrap();
+        assert!(plain.get("phone_commitment").is_none() && plain.get("phone_hint").is_none());
+    }
+
+    #[test]
+    fn a_phone_basis_says_which_number_and_who_attested_it() {
+        let b = Basis {
+            method: Method::Phone,
+            issuer: "https://id.sovrasign.com".into(),
+            organization: None,
+            phone_hint: Some("42".into()),
+            sign_in: None,
+        };
+        assert_eq!(
+            b.describe(),
+            "phone ending 42 confirmed by text message, attested by https://id.sovrasign.com"
+        );
     }
 
     #[test]
@@ -1854,11 +2147,14 @@ mod tests {
             tenant_id: None,
             name: None,
             acr: None,
+            sign_in: None,
             actor: None,
         };
         let policy = IdentityPolicy {
             confirm_at_signing: false,
             pin: None,
+            phone_commitment: None,
+            phone_hint: None,
             allowed_issuers: vec![ISS.into()],
             required_email: Some("bob@contoso.com".into()),
             required_domain: None,
@@ -1875,6 +2171,8 @@ mod tests {
         let policy = IdentityPolicy {
             confirm_at_signing: false,
             pin: None,
+            phone_commitment: None,
+            phone_hint: None,
             allowed_issuers: vec![],
             required_email: Some("bob@contoso.com".into()),
             required_domain: None,
@@ -1892,6 +2190,7 @@ mod tests {
             tenant_id: None,
             name: None,
             acr: None,
+            sign_in: None,
             actor: None,
         };
         assert!(wrong.satisfies(&policy).is_err());
@@ -1909,6 +2208,8 @@ mod tests {
         let policy = IdentityPolicy {
             confirm_at_signing: false,
             pin: None,
+            phone_commitment: None,
+            phone_hint: None,
             allowed_issuers: vec![],
             required_email: None,
             required_domain: Some("contoso.com".into()),
@@ -1926,6 +2227,7 @@ mod tests {
             tenant_id: None,
             name: None,
             acr: None,
+            sign_in: None,
             actor: None,
         };
         // Right domain, but the level is too low: a consumer account is L2.

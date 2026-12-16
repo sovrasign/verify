@@ -84,6 +84,12 @@ corpus/
                           address shows only when Bob asks for his copy by post (he asks for it
                           by email, so it is hidden and empty); tests/r18_smart_fields.rs checks
                           the rules and their tampering
+  v17/
+    2026-12-15-4cc3b1c/   phone codes: the v16 documents in schema 17, Bob's slots requiring a
+                          code texted to a phone (commitment and last two digits 47) and his
+                          records carrying the test issuer's phone attestation; trust.json lists
+                          that issuer with `attests: ["phone"]`; tests/phone_attestation.rs
+                          checks the attestation rules and their tampering
   newer/
     schema-v1000.pdf      a sound document whose envelope claims version 1000
 ```

@@ -290,6 +290,12 @@ pub struct TrustedIssuer {
     /// issuer (the least a verified email shows). See [`TrustStore::issuer_kind`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<IssuerKind>,
+    /// What else the issuer is trusted to attest with its keys, besides the sign-ins of its ID
+    /// tokens: `phone` for phone attestations (envelope schema 17, [`crate::phone`]), signed with
+    /// a key pinned here for an audience listed here. Empty (the default): nothing. A test
+    /// issuer attests only when a store lists it here with the capability, as for its ID tokens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attests: Vec<String>,
 }
 
 /// A JWKS as an issuer publishes it (`{"keys": [...]}`), read with each key's validity window
@@ -674,6 +680,37 @@ impl TrustStore {
         }
     }
 
+    /// Whether an entry for `iss` is trusted to attest `what` ([`TrustedIssuer::attests`], such
+    /// as [`crate::phone::ATTESTS_PHONE`]).
+    pub fn attests(&self, iss: &str, what: &str) -> bool {
+        self.issuers
+            .iter()
+            .filter(|t| issuer_matches(&t.issuer, iss, None))
+            .any(|t| t.attests.iter().any(|a| a == what))
+    }
+
+    /// The keys pinned for `iss` by its entries that attest anything, the one named `kid` when
+    /// the attestation names one.
+    pub fn attestation_keys(&self, iss: &str, kid: Option<&str>) -> Vec<Jwk> {
+        self.issuers
+            .iter()
+            .filter(|t| !t.attests.is_empty() && issuer_matches(&t.issuer, iss, None))
+            .flat_map(|t| &t.keys)
+            .filter(|k| kid.is_none() || k.kid.as_deref() == kid)
+            .map(|k| k.jwk.clone())
+            .collect()
+    }
+
+    /// Record what `issuer` is trusted to attest ([`TrustedIssuer::attests`]). The issuer must
+    /// be in the store.
+    pub fn set_attests(&mut self, issuer: &str, attests: Vec<String>) -> Result<()> {
+        let entry = self
+            .entry(issuer)
+            .ok_or_else(|| SignPdfError::Oidc(format!("issuer {issuer} is not in the store")))?;
+        entry.attests = attests;
+        Ok(())
+    }
+
     /// Record what a sign-in with `issuer` shows ([`TrustedIssuer::kind`]); `None` returns it to
     /// the default. The issuer must be in the store.
     pub fn set_issuer_kind(&mut self, issuer: &str, kind: Option<IssuerKind>) -> Result<()> {
@@ -802,7 +839,8 @@ impl TrustStore {
         Ok(added)
     }
 
-    /// Merge another store into this one (issuers, keys, audiences, TSA anchors). Key windows
+    /// Merge another store into this one (issuers, keys, audiences, what each attests, TSA
+    /// anchors). Key windows
     /// only ever narrow: a key both stores pin keeps the later start and the earlier ends of the
     /// two, and an issuer either store requires trusted time for requires it. An issuer's kind
     /// only ever narrows too: when both stores state one, the one that shows less is kept. Of two
@@ -831,6 +869,11 @@ impl TrustStore {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };
+            for a in &iss.attests {
+                if !entry.attests.contains(a) {
+                    entry.attests.push(a.clone());
+                }
+            }
         }
         if let Some(theirs) = &other.algorithm_policy {
             let newer = match &self.algorithm_policy {

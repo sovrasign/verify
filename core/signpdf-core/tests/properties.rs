@@ -198,6 +198,8 @@ fn identity_policy() -> impl Strategy<Value = IdentityPolicy> {
             )| IdentityPolicy {
                 confirm_at_signing: false,
                 pin: None,
+                phone_commitment: None,
+                phone_hint: None,
                 allowed_issuers,
                 required_email,
                 required_domain,
@@ -328,6 +330,7 @@ fn signature_record() -> impl Strategy<Value = SignatureRecord> {
                 ),
             )| SignatureRecord {
                 binding: None,
+                attestations: Vec::new(),
                 kind,
                 signer_id,
                 fingerprint,

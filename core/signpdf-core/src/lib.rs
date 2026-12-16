@@ -68,6 +68,7 @@ pub mod oidc;
 pub mod opening;
 pub mod pades;
 pub mod pattern;
+pub mod phone;
 mod placement;
 pub mod schema;
 pub mod timestamp;
@@ -209,9 +210,11 @@ pub use workflow::{
 /// (`test`, [`model::Envelope::test`]): prepared in a signing service's test environment, with
 /// the engine's test stamp on every page, and never valid; v16 adds smart fields ([`form`]): a
 /// field's `name`, its show/hide `condition`, which the verifier checks against the sealed
-/// answers, and a `prefill` value the preparer filled in, locked unless the signer may change it.
-/// See [`schema`] for the versions this build reads.
-pub const SCHEMA_VERSION: u32 = 16;
+/// answers, and a `prefill` value the preparer filled in, locked unless the signer may change it;
+/// v17 adds phone codes ([`phone`]): a slot's
+/// `phone_commitment` and `phone_hint`, and a record's `attestations`, which the verifier checks
+/// against its trust store's attesting issuers. See [`schema`] for the versions this build reads.
+pub const SCHEMA_VERSION: u32 = 17;
 
 /// The version `prepare` writes for a test document without smart fields: 15, as before smart
 /// fields, so that such documents keep the version a verifier of version 15 reads.
@@ -221,8 +224,9 @@ pub const TEST_SCHEMA_VERSION: u32 = 15;
 /// version 14, which refuses newer versions, still reads every live document this build makes.
 /// Only a test document ([`model::Envelope::test`]) is written as [`TEST_SCHEMA_VERSION`] (15),
 /// which such a verifier refuses, so it never shows a test document as valid; and only a document
-/// with smart fields ([`form`]) as [`SCHEMA_VERSION`] (16), which verifiers of 14 and 15 refuse,
-/// so none of them passes a document whose rules it cannot check.
+/// with smart fields ([`form`]) as [`schema::SMART_FIELDS_FROM`] (16), which verifiers of 14 and
+/// 15 refuse, so none of them passes a document whose rules it cannot check; and only a document
+/// with a slot that requires a phone code as [`SCHEMA_VERSION`] (17, [`schema::PHONE_FROM`]).
 pub const LIVE_SCHEMA_VERSION: u32 = 14;
 
 const _: () = assert!(LIVE_SCHEMA_VERSION < TEST_SCHEMA_VERSION);
