@@ -178,6 +178,9 @@ export function evidenceText(basis, email, trust) {
         : t("ev_account", { provider: by, email: who });
     case "phone":
       return t("ev_phone", { provider: by });
+    // "Sign it myself" (founder, 2026-12-16): the account's own sign-in at the signing service.
+    case "account-session":
+      return t("ev_account_session", { service: codeSender(by), email: who });
     case "id-document":
       return t("ev_id", { provider: by });
     case "qualified":
@@ -198,6 +201,8 @@ export function methodText(basis, trust) {
       return ["Google", "Microsoft", "Apple"].includes(by) ? t("m_provider", { provider: by }) : t("m_through", { provider: by });
     case "phone":
       return t("m_phone");
+    case "account-session":
+      return t("m_account_session");
     case "id-document":
       return t("m_id");
     case "qualified":
