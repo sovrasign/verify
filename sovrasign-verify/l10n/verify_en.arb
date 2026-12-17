@@ -127,6 +127,8 @@
   "ev_phone": "Confirmed a code sent to their phone, attested by {provider}",
   "ev_id": "Government ID checked by {provider}",
   "ev_qualified": "Qualified electronic signature under eIDAS, certificate from {provider}",
+  "ev_account_session": "Signed in to their own {service} account at {email}, to sign a document sent from that account",
+  "@ev_account_session": {"description": "The shared word list's identity_account_session."},
   "id_stated": "{email}, as stated by {provider}",
   "id_an_address": "An address",
   "m_email_code": "Email code",
@@ -135,6 +137,8 @@
   "m_phone": "Phone code",
   "m_id": "Government ID",
   "m_qualified": "Qualified certificate",
+  "m_account_session": "Own account",
+  "@m_account_session": {"description": "The shared word list's method_account_session."},
 
   "v_valid_title": "Valid",
   "v_valid_line": "Nothing changed since it was signed, and every signer's identity checks out.",

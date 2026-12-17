@@ -657,7 +657,13 @@ zone's date).
   `opening-v1` record with the exchange's `via` `app-session`, for the preparer's own account
   (issuer and `sub` of the preparer token), from an issuer the trust list knows as `email-code`
   (an `account` or `organization` provider cannot make it, even the preparer's), with `amr`
-  values that are short method identifiers; at signing (`document` mode) it is refused. An
+  values that are short method identifiers; at signing (`document` mode) it is refused. A
+  preparer token whose `acr` is `urn:signpdf:acr:account` (a signing service's token for the
+  member who prepared the document, from their app session), from an issuer the trust list
+  knows as `email-code`, with readable `amr` and `auth_time`, shows the same
+  `account-session` basis with its `sign_in`, at L1 as before: how the preparer signed in to the
+  service, not an email code they never typed. Without a readable `amr` and `auth_time`, or
+  from another kind of issuer, it reads as before. An
   `account` provider's
   identity is L2 (`account`), or L3 (`organization`) when the provider asserts an organization:
   `hd` (Google Workspace) or a Microsoft `tid` other than the consumer tenant `9188040d-…`. An

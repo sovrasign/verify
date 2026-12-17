@@ -264,6 +264,14 @@ pub const ACR_EMAIL_OTP: &str = "urn:signpdf:acr:email-otp";
 /// says how the member signed in to the app and its `auth_time` when ([`SessionSignIn`]).
 pub const ACR_ACCOUNT_SESSION: &str = "urn:signpdf:acr:account-session";
 
+/// The `acr` of a preparer token a signing service issues from a member's app session (its
+/// design): the account that prepared the document. From the service's own provider (an
+/// email-code issuer in the trust store), its `amr` and `auth_time` say how and when the member
+/// signed in, and it shows that sign-in ([`Method::AccountSession`], L1 as before), not an email
+/// code (Sovrasign Run 73: a preparer signed in with Microsoft read "email confirmed with a
+/// one-time code"). Without a readable `amr` and `auth_time` it shows an email code, as before.
+pub const ACR_ACCOUNT: &str = "urn:signpdf:acr:account";
+
 /// How and when a member signed in to their account at the signing service, as a token with
 /// [`ACR_ACCOUNT_SESSION`] states it: the `amr` values (`fed-microsoft`, `fed-google`,
 /// `passkey`, `email`, ...) and the `auth_time`.
@@ -852,9 +860,27 @@ fn session_sign_in(
     amr: Option<serde_json::Value>,
     auth_time: Option<serde_json::Value>,
 ) -> Result<Option<SessionSignIn>> {
+    // A preparer token ([`ACR_ACCOUNT`]): the sign-in when it is readable, nothing otherwise
+    // (it was never required there, and documents prepared before say nothing more).
+    if acr == Some(ACR_ACCOUNT) {
+        return Ok(session_parts(amr, auth_time));
+    }
     if acr != Some(ACR_ACCOUNT_SESSION) {
         return Ok(None);
     }
+    session_parts(amr, auth_time).map(Some).ok_or_else(|| {
+        oidc_err(
+            "an app-session token must say how (amr) and when (auth_time) the member signed in",
+        )
+    })
+}
+
+/// `amr` (a non-empty list of method identifiers) and `auth_time` (an integer) as a
+/// [`SessionSignIn`], or `None` when either is missing or malformed.
+fn session_parts(
+    amr: Option<serde_json::Value>,
+    auth_time: Option<serde_json::Value>,
+) -> Option<SessionSignIn> {
     // Each value a short method identifier (`fed-microsoft`, `passkey`, ...): a blank or free-text
     // value would pass as "how" while saying nothing, or put the issuer's prose in the report.
     let amr: Vec<String> = match amr {
@@ -867,10 +893,8 @@ fn session_sign_in(
     };
     let auth_time = auth_time.as_ref().and_then(serde_json::Value::as_i64);
     match (amr.is_empty(), auth_time) {
-        (false, Some(auth_time)) => Ok(Some(SessionSignIn { amr, auth_time })),
-        _ => Err(oidc_err(
-            "an app-session token must say how (amr) and when (auth_time) the member signed in",
-        )),
+        (false, Some(auth_time)) => Some(SessionSignIn { amr, auth_time }),
+        _ => None,
     }
 }
 
@@ -945,7 +969,12 @@ impl VerifiedIdentity {
     /// `acr` ([`ACR_EMAIL_OTP`]) shows an email code whatever its issuer is recorded as.
     pub fn assess(&self, kind: IssuerKind) -> Assessment {
         let email_code = self.acr.as_deref() == Some(ACR_EMAIL_OTP);
-        let session = self.acr.as_deref() == Some(ACR_ACCOUNT_SESSION);
+        // A preparer token from the service's own provider that says how the member signed in
+        // ([`ACR_ACCOUNT`]): that sign-in, at the level of the email code it read as before.
+        let member = self.acr.as_deref() == Some(ACR_ACCOUNT)
+            && kind == IssuerKind::EmailCode
+            && self.sign_in.is_some();
+        let session = self.acr.as_deref() == Some(ACR_ACCOUNT_SESSION) || member;
         let organization = self.organization().map(str::to_string);
         let (method, organization) = match kind {
             _ if session => (Method::AccountSession, None),
@@ -1724,6 +1753,46 @@ mod tests {
             .unwrap()
             .acr
             .is_none());
+    }
+
+    #[test]
+    fn a_preparer_token_shows_how_the_member_signed_in() {
+        // Sovrasign Run 73: the service's preparer token (`acr` account) from a member signed in
+        // with Microsoft read "email confirmed with a one-time code".
+        let issuer = TestIssuer::es256();
+        let assess = |claims: serde_json::Value, kind: IssuerKind| {
+            let token = issuer.mint(base_claims(claims));
+            verify_id_token(&token, &issuer.jwks(), &validation())
+                .unwrap()
+                .assess(kind)
+        };
+        let member = serde_json::json!({
+            "acr": ACR_ACCOUNT, "amr": ["fed-microsoft"], "auth_time": 1_700_000_000
+        });
+        let a = assess(member.clone(), IssuerKind::EmailCode);
+        assert_eq!(a.level, Level::L1);
+        assert_eq!(a.basis.len(), 1);
+        assert_eq!(a.basis[0].method, Method::AccountSession);
+        let text = a.basis[0].describe();
+        assert!(
+            text.starts_with("signed in to their own account at ")
+                && text.contains("with Microsoft"),
+            "{text}"
+        );
+        // Without a readable sign-in: an email code, as before.
+        for claims in [
+            serde_json::json!({ "acr": ACR_ACCOUNT }),
+            serde_json::json!({ "acr": ACR_ACCOUNT, "amr": [], "auth_time": 1_700_000_000 }),
+            serde_json::json!({ "acr": ACR_ACCOUNT, "amr": ["Free text"], "auth_time": 1_700_000_000 }),
+        ] {
+            let a = assess(claims, IssuerKind::EmailCode);
+            assert_eq!((a.level, a.basis[0].method), (Level::L1, Method::EmailCode));
+            assert!(a.basis[0].sign_in.is_none());
+        }
+        // Only from an email-code issuer (the service's own provider): elsewhere unchanged.
+        let a = assess(member, IssuerKind::Account);
+        assert_eq!((a.level, a.basis[0].method), (Level::L2, Method::Account));
+        assert!(a.basis[0].sign_in.is_none());
     }
 
     #[test]
