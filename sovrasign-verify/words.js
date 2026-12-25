@@ -160,27 +160,45 @@ const TRUST_WHY = new Set([
 const trustWhy = (code) => (TRUST_WHY.has(code) ? t(`why_${code.replaceAll("-", "_")}`) : t("why_other", { code }));
 
 /**
- * One piece of identity evidence in its long form. `email` is the address the
- * provider confirmed.
+ * What the person used with an email-code provider: the engine reads it from the sign-in itself
+ * (`shown_by`: a code, a passkey, their account there, or not said). Without it, the trust list
+ * names a provider that offers codes and passkeys. The level is the same for all of them.
  */
-export function evidenceText(basis, email, trust) {
+const SHOWN_BY = {
+  code: { method: "m_email_code", evidence: "ev_email_code" },
+  passkey: { method: "m_passkey", evidence: "ev_passkey" },
+  account: { method: "m_account_session", evidence: "ev_own_account" },
+  "not-specified": { method: "m_not_specified", evidence: "ev_not_specified" },
+};
+const shownBy = (basis) => SHOWN_BY[basis.shown_by] || { method: "m_code_or_passkey", evidence: "ev_code_or_passkey" };
+
+/**
+ * One piece of identity evidence in its long form. `email` is the address the
+ * provider confirmed. `sent`: the preparer's revision, where the person sent the document and did
+ * not sign it (bf-verify-preparer-account-session-line, Run 74). `approved`: an approval, which is
+ * never called a signature (Run 78).
+ */
+export function evidenceText(basis, email, trust, sent = false, approved = false) {
+  const seal = approved ? "_approval" : "";
   const who = email || t("address_unknown");
   const by = providerName(basis.issuer, trust);
   switch (basis.method) {
     case "email-code":
-      return t("ev_email_code", { email: who, service: codeSender(by) });
+      return t(shownBy(basis).evidence, { email: who, service: codeSender(by), via: t("via_service", { service: codeSender(by) }) });
     case "account":
-      return t("ev_account", { provider: by, email: who });
+      return t(`ev_account${seal}`, { provider: by, email: who });
     case "organization":
-      if (!["Google", "Microsoft", "Apple"].includes(by)) return t("ev_org", { org: by, email: who });
+      if (!["Google", "Microsoft", "Apple"].includes(by)) return t(`ev_org${seal}`, { org: by, email: who });
       return basis.organization
-        ? t("ev_org_big", { provider: by, email: who, org: basis.organization })
-        : t("ev_account", { provider: by, email: who });
+        ? t(`ev_org_big${seal}`, { provider: by, email: who, org: basis.organization })
+        : t(`ev_account${seal}`, { provider: by, email: who });
+    // Attested by the service's own provider, which the trust list names as its email code
+    // ("Sovrasign email code"): the service's name only (t-sign-once follow-up, Run 73).
     case "phone":
-      return t("ev_phone", { provider: by });
+      return t("ev_phone", { provider: codeSender(by) });
     // "Sign it myself" (founder, 2026-12-16): the account's own sign-in at the signing service.
     case "account-session":
-      return t("ev_account_session", { service: codeSender(by), email: who });
+      return t(sent ? "ev_account_session_sent" : `ev_account_session${seal}`, { service: codeSender(by), email: who });
     case "id-document":
       return t("ev_id", { provider: by });
     case "qualified":
@@ -195,7 +213,7 @@ export function methodText(basis, trust) {
   const by = providerName(basis.issuer, trust);
   switch (basis.method) {
     case "email-code":
-      return t("m_email_code");
+      return t(shownBy(basis).method);
     case "account":
     case "organization":
       return ["Google", "Microsoft", "Apple"].includes(by) ? t("m_provider", { provider: by }) : t("m_through", { provider: by });
@@ -213,6 +231,24 @@ export function methodText(basis, trust) {
 }
 
 /**
+ * Who approves and who signs in a report (envelope schema 19), or null when everybody signs:
+ * {signed, approved, signers, approvers}. An older document's "approver" left a signature, and
+ * is counted as what it left.
+ */
+export function approvals(report) {
+  const slots = (report.envelope || {}).signers || [];
+  const all = report.signatures || [];
+  const approvers = slots.filter((x) => x.action === "approve").length;
+  const approved = all.filter((s) => s.kind === "approved").length;
+  if (!approvers && !approved) return null;
+  const signed = all.filter((s) => s.kind === "signed").length;
+  return { signed, approved, signers: Math.max(slots.length - approvers, signed), approvers: Math.max(approvers, approved) };
+}
+
+/** `key`, in its wording for an envelope where someone approves (`mix_`): "every signer" would leave them out. */
+export const mixed = (report, key) => (approvals(report) ? `mix_${key}` : key);
+
+/**
  * The headline for a report: {kind: ok | warn | bad | info, title, line, links?}.
  *
  * A test document (the engine's `test: true`: signed in a test environment, never valid) says
@@ -224,9 +260,9 @@ export function verdict(report) {
     const intact = report.integrity_ok;
     return { kind: intact ? "warn" : "bad", title: t("v_test_title"), line: t(intact ? "v_test_line" : "v_test_changed_line") };
   }
-  if (report.valid)return { kind: "ok", title: t("v_valid_title"), line: t("v_valid_line") };
-  if (report.trusted_time_pending) return { kind: "warn", title: t("v_pending_title"), line: t("v_pending_line") };
-  if (report.integrity_ok) return { kind: "warn", title: t("v_intact_title"), line: t("v_intact_line") };
+  if (report.valid)return { kind: "ok", title: t("v_valid_title"), line: t(mixed(report, "v_valid_line")) };
+  if (report.trusted_time_pending) return { kind: "warn", title: t("v_pending_title"), line: t(mixed(report, "v_pending_line")) };
+  if (report.integrity_ok) return { kind: "warn", title: t("v_intact_title"), line: t(mixed(report, "v_intact_line")) };
   return { kind: "bad", title: t("v_bad_title"), line: t("v_bad_line") };
 }
 
@@ -365,10 +401,15 @@ export function statusLine(report) {
   const env = report.envelope || {};
   const slots = (env.signers || []).length;
   const signed = (report.signatures || []).filter((s) => s.kind === "signed").length;
-  if (report.declined) return t("st_declined");
+  const people = approvals(report);
+  if (report.declined) return t(mixed(report, "st_declined"));
+  if (people) return t(report.complete ? "mix_st_completed" : "mix_st_waiting", people);
   if (report.complete) return slots === 1 ? t("st_completed_single") : t("st_completed_all", { n: slots });
   return t("st_waiting", { signed, total: slots });
 }
+
+/** What a person's revision did: `declined`, `approved` (schema 19) or `signed`. */
+const actOf = (s) => (["declined", "approved"].includes(s.kind) ? s.kind : "signed");
 
 /** The revisions in order: the preparer's, then each signer's. */
 export function revisions(report) {
@@ -389,7 +430,7 @@ export function documentTimeLine(report) {
     const e = last.existed_before;
     return t("dt_existed_before", { time: fmtTime(e.time), tsa: e.tsa_name || t("tsa_unknown") });
   }
-  return device ? t("dt_device") : null;
+  return device ? t(mixed(report, "dt_device")) : null;
 }
 
 /** Where a trusted upper bound comes from, in words. */
@@ -455,18 +496,21 @@ function statedMethod(s, trust) {
  * One revision in words, for the page to lay out:
  * {role, who, label, email, valid, tags: [{text, kind}], method, identity: [lines], why, time,
  *  bounds, consent, code, detail}. `who` is the verified email (or "Unverified identity"); `label`
- * is the sender's unverified name for the slot (or their own), in words, or "".
+ * is the sender's unverified name for the slot (or their own), in words, or "". Who prepared a form
+ * from a public link of ours published it: they sent it to nobody.
  */
-export function revisionView(s, report, trust) {
+export function revisionView(s, report, trust, pageHost = "") {
   const env = report.envelope || {};
   const slot = (env.signers || []).find((x) => x.id === s.signer_id);
   const preparer = s.kind === "prepared";
-  const act = preparer ? "sent" : s.kind === "declined" ? "declined" : "signed";
-  const role = t(preparer ? "role_prepared" : s.kind === "declined" ? "role_declined" : "role_signed");
+  const published = preparer && publicFormView(report, trust, pageHost) !== null;
+  const act = published ? "published" : preparer ? "sent" : actOf(s);
+  const role = t(published ? "role_published" : preparer ? "role_prepared" : `role_${act}`);
   const email = verifiedEmail(s);
   const who = email || t("who_unverified");
   const given = (preparer ? env.created_by : slot?.name) || "";
-  const label = given && given !== email ? t(preparer ? "label_preparer" : "label_slot", { name: given }) : "";
+  // Someone of a signing group (schema 19): the engine names the group beside who acted.
+  const label = s.group ? t("label_group", { group: s.group }) : given && given !== email ? t(preparer ? "label_preparer" : "label_slot", { name: given }) : "";
   // Prepared through an app (the token's RFC 8693 `act`, as its provider states it): Sovrasign
   // prepared revision 0 for its member, who confirmed the send in that app.
   // The app's name is the one it registered: shown as text, never as the headline.
@@ -490,7 +534,7 @@ export function revisionView(s, report, trust) {
   // Identity: the evidence in its long form; without trusted evidence, who claimed it and why
   // it does not count.
   const identity = (s.basis || []).length
-    ? s.basis.map((b) => evidenceText(b, s.idp_email, trust))
+    ? s.basis.map((b) => evidenceText(b, s.idp_email, trust, preparer, act === "approved"))
     : s.idp_email || s.idp_issuer
       ? [t("id_stated", { email: s.idp_email || t("id_an_address"), provider: providerName(s.idp_issuer, trust) })]
       : [];
@@ -573,6 +617,52 @@ export function revisionCard(view) {
   return { alerts, details };
 }
 
+/** The link and version a form's sealed file names (service_link, service/api/src/signing_links/mod.rs). */
+const PUBLIC_FORM = /^https:\/\/([^/?#]+)\/about-public-links#[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.[1-9]\d*$/;
+
+/**
+ * A form from a public link of ours (Run 75): {title, note, lines}, or null for any other document, and
+ * for one the check found something wrong with. The file's address is only what its preparer says,
+ * so it counts when our own identity service confirmed who prepared the file and the address is ours:
+ * that service's host, or this page's (`pageHost`) or one beside it (app.x and sign.x). The words
+ * say "the sender states", and never the link's name, which the file doesn't hold. `note`: the form
+ * has a closing date and nothing trusted shows that this copy was signed before it, or "".
+ */
+export function publicFormView(report, trust, pageHost = "") {
+  const host = PUBLIC_FORM.exec(report.service_link || "")?.[1];
+  const issuer = report.preparer?.idp_issuer || "";
+  if (!report.valid || !host || !isOurs(issuer, trust) || !URL.canParse(issuer)) return null;
+  const beside = (h) => /^[^.]+(\..+\..+)$/.exec(h)?.[1] ?? h;
+  if (host !== new URL(issuer).host && beside(host) !== beside(pageHost)) return null;
+  return {
+    title: t("public_form_title"),
+    note: closingNote(report),
+    lines: [t("public_form_what"), t("public_form_proves"), t("public_form_copy", { sha256: report.document_sha256 })],
+  };
+}
+
+/** The engine compares the signer's own clock with the closing date when nothing trusted is there. */
+function closingNote(report) {
+  const closes = Date.parse(report.envelope?.policy?.expiry ?? "");
+  if (Number.isNaN(closes)) return "";
+  const inTime = (s) => s.time_source === "tsa" || Date.parse(s.existed_before?.time ?? "") <= closes;
+  return (report.signatures || []).every(inTime) ? "" : t("public_form_closing", { time: fmtTime(report.envelope.policy.expiry) });
+}
+
+const OPEN_SLOT = /does not pin an email, domain, tenant or subject/;
+
+/**
+ * The engine's warnings to show beside `form` (publicFormView, or null). A form from a public link
+ * leaves its first signer open on purpose, and its card says so in the reader's language: the
+ * engine's own technical line about that one slot would say it twice. Any other warning stays, and
+ * so does every one of these when more than one slot is open. The raw report keeps them all.
+ */
+export function shownWarnings(report, form) {
+  const all = report.warnings || [];
+  if (!form || all.filter((w) => OPEN_SLOT.test(w)).length !== 1) return all;
+  return all.filter((w) => !OPEN_SLOT.test(w));
+}
+
 /**
  * The summary's "Sent by" line: the preparer's verified email, never the envelope's own fields
  * (which the sender typed), or "" when the preparer's identity is not verified.
@@ -623,18 +713,19 @@ export function factsView(report) {
   const intact = !!report.integrity_ok;
   facts.push(
     intact
-      ? { kind: "ok", label: t("fact_document"), value: t("fact_unchanged"), sub: "" }
+      ? { kind: "ok", label: t("fact_document"), value: t(mixed(report, "fact_unchanged")), sub: "" }
       : { kind: "bad", label: t("fact_document"), value: t("fact_changed"), sub: t("fact_changed_sub") },
   );
   const slots = ((report.envelope || {}).signers || []).length;
   const signed = (report.signatures || []).filter((s) => s.kind === "signed").length;
   if (!all.length) {
-    facts.push({ kind: "info", label: t("fact_signers"), value: t("fact_not_shown"), sub: intact ? "" : t("fact_not_shown_sub") });
+    facts.push({ kind: "info", label: t(mixed(report, "fact_signers")), value: t("fact_not_shown"), sub: intact ? "" : t("fact_not_shown_sub") });
   } else if (report.declined) {
-    facts.push({ kind: "bad", label: t("fact_signers"), value: t("fact_declined"), sub: "" });
+    facts.push({ kind: "bad", label: t(mixed(report, "fact_signers")), value: t("fact_declined"), sub: "" });
   } else {
     const total = Math.max(slots, signed);
-    facts.push({ kind: report.complete ? "ok" : "warn", label: t("fact_signers"), value: t("fact_signed", { signed, total }), sub: "" });
+    const people = approvals(report);
+    facts.push({ kind: report.complete ? "ok" : "warn", label: t(mixed(report, "fact_signers")), value: people ? t("mix_fact_signed", people) : t("fact_signed", { signed, total }), sub: "" });
   }
   if (!intact) {
     facts.push({ kind: "help", label: t("fact_todo"), value: t("fact_todo_main"), sub: t("fact_todo_sub") });
@@ -694,34 +785,119 @@ export function formChecksView(report) {
   return lines;
 }
 
+/** Card brands by the name on the card, never translated; any other is "card". */
+const CARD_BRANDS = {
+  visa: "Visa",
+  mastercard: "Mastercard",
+  amex: "American Express",
+  discover: "Discover",
+  diners: "Diners Club",
+  jcb: "JCB",
+  unionpay: "UnionPay",
+};
+
+/** A moment in words, in UTC, as the statement gives it ("December 22, 2026 at 10:15 UTC"). */
+function momentText(at) {
+  const when = new Date(at);
+  if (!at || Number.isNaN(when.getTime())) return String(at || t("time_unknown"));
+  return new Intl.DateTimeFormat(lang(), {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone: "UTC",
+    timeZoneName: "short",
+  }).format(when);
+}
+
+/**
+ * The payments the document records (the report's `payments`, envelope schema 18), one per signer
+ * who had one: [{test, lines, notes}]. The same sentences as the engine's own Verify page (signpdf
+ * web/verifier/verifier-i18n.js, paymentText). It never says anything was paid: the file holds a
+ * card hold at most, and only a statement that counts (`confirmed_by`) makes that more than a record
+ * made at signing. A changed copy proves nothing about a payment: none is shown.
+ *
+ * The payee, the labels and the terms are the sender's words. The person is named as in the signers
+ * table: by the slot's name only when the address under it is verified.
+ */
+export function paymentsView(report, trust) {
+  if (!report.integrity_ok) return [];
+  return (report.payments || []).map((p) => {
+    const money = (amount) => `${p.currency} ${amount}`;
+    const said = {
+      who: payerName(p.signer, report),
+      total: money(p.total),
+      payee: `${p.payee} (${p.payee_country})`,
+    };
+    const lines = [t({ none: "pay_none", skipped: "pay_skipped" }[p.status] || "pay_held", said)];
+    if (p.status === "held") {
+      const hold = { card: `${CARD_BRANDS[p.brand] || t("pay_card")} \u2022\u2022\u2022\u2022 ${p.last4}`, time: momentText(p.at) };
+      lines.push(
+        p.confirmed_by
+          ? t("pay_confirmed", {
+              ...hold,
+              provider: codeSender(providerName(p.confirmed_by, trust)),
+              processor: p.processor === "stripe" ? "Stripe" : p.processor,
+            })
+          : t("pay_recorded", hold),
+      );
+      lines.push(t("pay_not_in_file"));
+    }
+    const notes = (p.lines || []).map((l) => `${l.label}: ${money(l.amount)}`);
+    if (p.tax_included) notes.push(t("pay_tax"));
+    if (p.balance) notes.push(t("pay_balance", { label: p.balance.label, amount: money(p.balance.amount) }));
+    if (p.refund_terms) notes.push(t("pay_refunds", { terms: p.refund_terms }));
+    notes.push(t("pay_contact", { contact: p.contact }));
+    if (p.reference) notes.push(t("pay_reference", { reference: p.reference, account: p.account }));
+    if (p.statement) notes.push(t("pay_words", { words: p.statement }));
+    if (p.keep_card) notes.push(t("pay_keep_card"));
+    return { test: p.test ? t("pay_test") : "", lines, notes };
+  });
+}
+
+/** Who a payment's signer is: the slot's name or the address, once the address is verified. */
+function payerName(signer, report) {
+  const s = (report.signatures || []).find((x) => x.signer_id === signer && x.kind === "signed");
+  const email = s ? verifiedEmail(s) : "";
+  const name = ((report.envelope || {}).signers || []).find((x) => x.id === signer)?.name || "";
+  if (!email) return t("who_unverified");
+  return name && !name.includes("@") ? name : email;
+}
+
 /**
  * The signers table: one row per person, in signing order. The sender who also signed is one row
  * ("Sent, then signed"), matched by the address the engine verified. The name comes first only when
  * the address under it is verified; where it came from stays in the technical details.
  * [{name, who, did, method, valid, alerts}]
  */
-export function signerRows(report, trust) {
+export function signerRows(report, trust, pageHost = "") {
   const rows = [];
+  const first = publicFormView(report, trust, pageHost) ? "published" : "sent";
   for (const s of revisions(report)) {
-    const v = revisionView(s, report, trust);
+    const v = revisionView(s, report, trust, pageHost);
     const env = report.envelope || {};
     const slot = (env.signers || []).find((x) => x.id === s.signer_id);
     // A name that carries an address could pass for a verified one: such a name is left out.
     const typed = (s.kind === "prepared" ? env.created_by : slot?.name) || "";
-    const given = typed.includes("@") ? "" : typed;
-    const did = s.kind === "prepared" ? "sent" : s.kind === "declined" ? "declined" : "signed";
+    // A signing group's name is not the person's: it stands on a line of its own.
+    const given = s.group || typed.includes("@") ? "" : typed;
+    const group = s.group ? v.label : "";
+    const did = s.kind === "prepared" ? first : actOf(s);
     const alerts = revisionCard(v).alerts;
-    const prev = rows.find((r) => r.email && r.email === v.email && r.did === "sent" && did === "signed");
+    const prev = rows.find((r) => r.email && r.email === v.email && r.did === first && (did === "signed" || (first === "sent" && did === "approved")));
     if (prev) {
-      prev.did = "sent_signed";
+      prev.did = `${first}_${did}`;
       prev.valid = prev.valid && v.valid;
       prev.status = worse(prev.status, v.status);
       prev.method = [...new Set([prev.method, v.method].filter(Boolean).flatMap((m) => m.split(", ")))].join(", ");
       prev.alerts.push(...alerts.filter((a) => !prev.alerts.includes(a)));
+      prev.group ||= group;
       if (!prev.name && v.email && given && given !== v.email) prev.name = given;
       continue;
     }
-    rows.push({ email: v.email, name: v.email && given && given !== v.email ? given : "", who: v.who, did, method: v.method, valid: v.valid, status: v.status, alerts });
+    rows.push({ email: v.email, name: v.email && given && given !== v.email ? given : "", who: v.who, group, did, method: v.method, valid: v.valid, status: v.status, alerts });
   }
   return rows.map((r) => ({ ...r, did: t(`did_${r.did}`) }));
 }
@@ -729,7 +905,7 @@ export function signerRows(report, trust) {
 const RANK = { valid: 0, unconfirmed: 1, invalid: 2 };
 const worse = (a, b) => (RANK[b] > RANK[a] ? b : a);
 
-const AUDIT_ACTIONS = new Set(["prepared", "signed", "declined"]);
+const AUDIT_ACTIONS = new Set(["prepared", "signed", "approved", "declined"]);
 
 /** One line of the activity the service recorded in the document: {time, what, who, detail}. */
 export function auditView(e) {

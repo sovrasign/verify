@@ -90,6 +90,20 @@ corpus/
                           records carrying the test issuer's phone attestation; trust.json lists
                           that issuer with `attests: ["phone"]`; tests/phone_attestation.rs
                           checks the attestation rules and their tampering
+  v18/
+    2026-12-22-dc81c77/   payments: the v17 documents in schema 18; in the NDA Bob's card is held
+                          for a deposit (30% of the formula total, less a fixed discount: EUR
+                          11000.00) with a balance that is only stated, and in the envelope of
+                          several documents he makes a test payment and Alice leaves an optional
+                          one; his records carry a payment attestation after the phone one, and
+                          trust.json lists the test issuer with `attests: ["phone", "payment"]`;
+                          tests/payments.rs checks the rules and their tampering
+  v19/
+    2026-12-23-4fda887/   approvals and groups: the v18 documents in schema 19; Alice signs the
+                          NDA for the group "Example legal team" (two addresses), and in the
+                          envelope of several documents Carol approves in a box that says so and
+                          Dan approves for the group "Finance team"; tests/approvals.rs
+                          checks the rules and their tampering
   newer/
     schema-v1000.pdf      a sound document whose envelope claims version 1000
 ```
@@ -153,7 +167,11 @@ it), and `SOURCE.txt` with the commit, toolchain and commands.
 - and, from v13, a file a signer attached, embedded in their revision and matching the size, type
   and SHA-256 their attachment field lists (`tests/attachments.rs`);
 - and, from v14, signer revisions that the verifier rebuilds byte for byte in `document` mode
-  (`tests/opening_binding.rs`).
+  (`tests/opening_binding.rs`);
+- and, from v18, a confirmed card hold for an amount computed from formula lines, a test payment
+  and an optional payment that was not made (`tests/payments.rs`);
+- and, from v19, a signature for a group, an approval, and an approval for a group
+  (`tests/approvals.rs`).
 
 `newer/schema-v1000.pdf` is used by the FFI tests, the WASM tests and `web/verifier/versions.mjs`
 to check that a document from a newer build is refused with the "unsupported version" error

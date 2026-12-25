@@ -184,6 +184,7 @@ mod tests {
                     handle: "alice@example.com".into(),
                     role: String::new(),
                     order: 1,
+                    action: Default::default(),
                     identity_policy: consumer_policy("alice@example.com"),
                 }],
                 fields: vec![],

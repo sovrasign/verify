@@ -41,6 +41,7 @@ fuzz_target!(|data: &[u8]| {
             handle: "signer@example.com".into(),
             role: "Party".into(),
             order: 1,
+            action: Default::default(),
             identity_policy: IdentityPolicy::default(),
         }],
         fields: vec![],

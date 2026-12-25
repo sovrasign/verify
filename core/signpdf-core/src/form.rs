@@ -194,7 +194,7 @@ fn reading<'a>(
                     ),
                 ))
             }
-            FieldType::Signature | FieldType::Initials | FieldType::Date => {
+            FieldType::Signature | FieldType::Initials | FieldType::Date | FieldType::Payment => {
                 return Err((
                     CODE_CONDITION_TEST,
                     format!("reads {{{reference}}}, which holds no answer to test"),
@@ -777,6 +777,20 @@ pub struct Visibility {
     pub formulas: BTreeMap<String, String>,
 }
 
+/// The value `f` counts with while a signer fills in their fields: a locked prefilled value, else
+/// the signer's entry in `given`, else an editable prefilled value, else the stored one.
+pub(crate) fn live_answer(f: &Field, given: &BTreeMap<String, String>) -> Option<String> {
+    match &f.prefill {
+        Some(p) if !p.signer_can_change => return Some(p.value.clone()),
+        _ => {}
+    }
+    given
+        .get(&f.id)
+        .cloned()
+        .or_else(|| f.prefill.as_ref().map(|p| p.value.clone()))
+        .or_else(|| f.value.clone())
+}
+
 /// Which fields are hidden while a signer fills in their fields, with the rules the engine applies
 /// at signing and the verifier afterwards, so the fields a page shows are the ones that will be
 /// sealed. `fields` are the envelope's (earlier signers' values in them); `given` the signer's
@@ -787,17 +801,7 @@ pub fn field_visibility(
     fields: &[Field],
     given: &BTreeMap<String, String>,
 ) -> Result<Visibility, crate::formula::FormulaFieldError> {
-    let answer = |f: &Field| -> Option<String> {
-        match &f.prefill {
-            Some(p) if !p.signer_can_change => return Some(p.value.clone()),
-            _ => {}
-        }
-        given
-            .get(&f.id)
-            .cloned()
-            .or_else(|| f.prefill.as_ref().map(|p| p.value.clone()))
-            .or_else(|| f.value.clone())
-    };
+    let answer = |f: &Field| live_answer(f, given);
     let mut formulas: BTreeMap<String, String> = BTreeMap::new();
     let mut previous: Option<BTreeSet<String>> = None;
     for _ in 0..fields.len() + 2 {
@@ -908,6 +912,7 @@ mod tests {
             name: None,
             condition: None,
             prefill: None,
+            payment: None,
         }
     }
 

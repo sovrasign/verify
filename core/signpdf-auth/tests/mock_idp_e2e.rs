@@ -343,6 +343,7 @@ fn token_obtained_via_oidc_signs_and_verifies_a_real_document() {
             handle: SIGNER_EMAIL.into(),
             role: "Signer".into(),
             order: 1,
+            action: Default::default(),
             identity_policy: IdentityPolicy {
                 allowed_issuers: vec![idp.base_url.clone()],
                 required_email: Some(SIGNER_EMAIL.to_string()),
@@ -375,6 +376,7 @@ fn token_obtained_via_oidc_signs_and_verifies_a_real_document() {
             name: None,
             condition: None,
             prefill: None,
+            payment: None,
         }],
         policy: Policy {
             signing_order: SigningOrder::Sequential,

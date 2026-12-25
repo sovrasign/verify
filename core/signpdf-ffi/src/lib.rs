@@ -183,7 +183,7 @@ fn guarded(out: *mut SignPdfBuffer, f: impl FnOnce() -> FfiResult) -> c_int {
 /// An engine error as its category code and message.
 fn engine_err(e: SignPdfError) -> (c_int, String) {
     let code = match &e {
-        SignPdfError::Workflow(_) => SIGNPDF_ERR_WORKFLOW,
+        SignPdfError::Workflow(_) | SignPdfError::Payment(_) => SIGNPDF_ERR_WORKFLOW,
         SignPdfError::Verification(_) => SIGNPDF_ERR_VERIFICATION,
         SignPdfError::Oidc(_) => SIGNPDF_ERR_IDENTITY,
         SignPdfError::Pades(_)
@@ -665,7 +665,7 @@ pub unsafe extern "C" fn signpdf_prepare(
     })
 }
 
-/// Sign (or decline) a prepared PDF as a particular signer and return the updated PDF.
+/// Sign, approve or decline a prepared PDF as a particular signer and return the updated PDF.
 ///
 /// Inputs: the prepared PDF bytes, a UTF-8 JSON [`SignRequest`], and the signer's key as in
 /// [`signpdf_prepare`]. On [`SIGNPDF_OK`] the out-buffer holds the **raw signed PDF bytes**

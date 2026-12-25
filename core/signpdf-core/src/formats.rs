@@ -62,6 +62,9 @@ pub enum FormatError {
     TooLong,
     /// Does not match the field's custom pattern ([`crate::pattern`]).
     Pattern,
+    /// Holds a payment card number ([`find_card_number`]), which nobody should type into a
+    /// document. Refused when a value is entered, never when a document is verified.
+    CardNumber,
 }
 
 impl FormatError {
@@ -84,6 +87,7 @@ impl FormatError {
             FormatError::TooShort => "too_short",
             FormatError::TooLong => "too_long",
             FormatError::Pattern => "pattern_mismatch",
+            FormatError::CardNumber => "value_card_number",
         }
     }
 }
@@ -256,6 +260,20 @@ pub fn find_card_number(text: &str) -> Option<std::ops::Range<usize>> {
         }
     }
     None
+}
+
+/// Refuses a card number typed into a text or multi-line field ([`FormatError::CardNumber`]). A
+/// rule for whoever writes a value (preparing, signing, a page checking an entry), for documents
+/// of every version; the verifier never applies it, so older documents stay valid.
+pub fn refuse_card_number(field_type: crate::FieldType, value: &str) -> Result<(), FormatError> {
+    match field_type {
+        crate::FieldType::Text | crate::FieldType::Multiline
+            if find_card_number(value).is_some() =>
+        {
+            Err(FormatError::CardNumber)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Finds the first JSON string, number or object key containing a payment card number.

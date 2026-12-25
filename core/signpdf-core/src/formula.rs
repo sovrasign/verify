@@ -883,6 +883,82 @@ fn ordered(formulas: &BTreeMap<String, Formula>) -> Result<Vec<String>, FormulaF
     })
 }
 
+/// The rules a formula over `fields` follows, whoever holds it (a formula field, or a line of a
+/// payment, [`crate::payment`]): every reference is known and holds a number, is filled by
+/// `signer` or by one who signs before, and every option of a choice it reads has a number, with
+/// no other map entries. `Err` is a stable code and an English sentence that follows the
+/// holder's name.
+pub(crate) fn check_spec(
+    fields: &[Field],
+    spec: &FormulaSpec,
+    formula: &Formula,
+    signer: &str,
+    order_of: &dyn Fn(&str) -> Option<u32>,
+    signing_order: SigningOrder,
+) -> Result<(), (&'static str, String)> {
+    for reference in formula.fields() {
+        let read = input(fields, reference)?;
+        let by = read.signer();
+        let earlier = signing_order == SigningOrder::Sequential
+            && matches!((order_of(by), order_of(signer)),
+                (Some(a), Some(b)) if a < b);
+        if by != signer && !earlier {
+            return Err((
+                CODE_LATER_INPUT,
+                format!(
+                    "reads {{{reference}}}, which signer {by} fills: a formula reads only \
+                     fields of its own signer or of a signer who signs before"
+                ),
+            ));
+        }
+        let Some(choices) = read.choices() else {
+            continue;
+        };
+        let numbers = spec.map.get(reference);
+        for choice in &choices {
+            let number = numbers.and_then(|n| n.get(*choice)).ok_or_else(|| {
+                (
+                    CODE_MAP,
+                    format!("gives no number for option '{choice}' of {{{reference}}}"),
+                )
+            })?;
+            Decimal::parse(number).map_err(|_| {
+                (
+                    CODE_MAP,
+                    format!(
+                        "gives option '{choice}' of {{{reference}}} the number '{number}', \
+                         not a decimal written like -1234.5"
+                    ),
+                )
+            })?;
+        }
+        if let Some(extra) = numbers
+            .into_iter()
+            .flat_map(|n| n.keys())
+            .find(|k| !choices.contains(&k.as_str()))
+        {
+            return Err((
+                CODE_MAP,
+                format!("gives a number for '{extra}', which is not an option of {{{reference}}}"),
+            ));
+        }
+    }
+    for key in spec.map.keys() {
+        let is_choice = formula.fields().contains(key)
+            && input(fields, key).is_ok_and(|i| i.choices().is_some());
+        if !is_choice {
+            return Err((
+                CODE_MAP,
+                format!(
+                    "has numbers for '{key}', which the formula does not read as a dropdown \
+                     or radio group"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The preparation rules of the formula fields among `fields` (see the module documentation):
 /// readable formulas, known inputs that hold numbers, filled by the formula's own signer or by an
 /// earlier one (a lower `order` under a sequential policy; under a parallel policy only the
@@ -902,72 +978,88 @@ pub fn check_formula_fields(
             message,
         };
         let spec = f.formula.as_ref().expect("parsed above");
-        let formula = &formulas[&f.id];
-        for reference in formula.fields() {
-            let read = input(fields, reference).map_err(|(code, m)| fail(code, m))?;
-            let by = read.signer();
-            let earlier = signing_order == SigningOrder::Sequential
-                && matches!((order_of(by), order_of(&f.assigned_signer)),
-                    (Some(a), Some(b)) if a < b);
-            if by != f.assigned_signer && !earlier {
-                return Err(fail(
-                    CODE_LATER_INPUT,
-                    format!(
-                        "reads {{{reference}}}, which signer {by} fills: a formula reads only \
-                         fields of its own signer or of a signer who signs before"
-                    ),
-                ));
-            }
-            let Some(choices) = read.choices() else {
-                continue;
-            };
-            let numbers = spec.map.get(reference);
-            for choice in &choices {
-                let number = numbers.and_then(|n| n.get(*choice)).ok_or_else(|| {
-                    fail(
-                        CODE_MAP,
-                        format!("gives no number for option '{choice}' of {{{reference}}}"),
-                    )
-                })?;
-                Decimal::parse(number).map_err(|_| {
-                    fail(
-                        CODE_MAP,
-                        format!(
-                            "gives option '{choice}' of {{{reference}}} the number '{number}', \
-                             not a decimal written like -1234.5"
-                        ),
-                    )
-                })?;
-            }
-            if let Some(extra) = numbers
-                .into_iter()
-                .flat_map(|n| n.keys())
-                .find(|k| !choices.contains(&k.as_str()))
-            {
-                return Err(fail(
-                    CODE_MAP,
-                    format!(
-                        "gives a number for '{extra}', which is not an option of {{{reference}}}"
-                    ),
-                ));
-            }
-        }
-        for key in spec.map.keys() {
-            let is_choice = formula.fields().contains(key)
-                && input(fields, key).is_ok_and(|i| i.choices().is_some());
-            if !is_choice {
-                return Err(fail(
-                    CODE_MAP,
-                    format!(
-                        "has numbers for '{key}', which the formula does not read as a dropdown \
-                         or radio group"
-                    ),
-                ));
-            }
-        }
+        check_spec(
+            fields,
+            spec,
+            &formulas[&f.id],
+            &f.assigned_signer,
+            &order_of,
+            signing_order,
+        )
+        .map_err(|(code, message)| fail(code, message))?;
     }
     ordered(&formulas)?;
     Ok(())
+}
+
+/// The exact result of a formula over `fields`, unrounded, reading each field's value with
+/// `stored` (as the envelope stores it, empty for none). A formula field rounds it to its decimal
+/// places; a payment adds its lines first ([`crate::payment`]). `Err` as [`check_spec`].
+pub(crate) fn evaluate_spec(
+    fields: &[Field],
+    spec: &FormulaSpec,
+    formula: &Formula,
+    stored: &dyn Fn(&Field) -> String,
+) -> Result<Decimal, (&'static str, String)> {
+    let empty_map = BTreeMap::new();
+    let map = &spec.map;
+    let mut values: BTreeMap<&str, Decimal> = BTreeMap::new();
+    for reference in formula.fields() {
+        let read = input(fields, reference)?;
+        let chosen = match &read {
+            Input::Number(x) | Input::Formula(x) => {
+                let v = stored(x);
+                let n = if v.is_empty() {
+                    Decimal::ZERO
+                } else {
+                    Decimal::parse(&v).map_err(|e| {
+                        (
+                            e.code(),
+                            format!("reads {{{reference}}}, which holds no number"),
+                        )
+                    })?
+                };
+                values.insert(reference, n);
+                continue;
+            }
+            Input::Checkbox(x) => {
+                let ticked = stored(x).eq_ignore_ascii_case("true");
+                let n = if ticked { Decimal::ONE } else { Decimal::ZERO };
+                values.insert(reference, n);
+                continue;
+            }
+            Input::Dropdown(x) => Some(stored(x)).filter(|v| !v.is_empty()),
+            Input::Radio(options) => options
+                .iter()
+                .find(|o| stored(o).eq_ignore_ascii_case("true"))
+                .map(|o| o.label.as_deref().unwrap_or_default().trim().to_string()),
+        };
+        let n = match chosen {
+            None => Decimal::ZERO,
+            Some(choice) => {
+                let number = map
+                    .get(reference)
+                    .unwrap_or(&empty_map)
+                    .get(&choice)
+                    .ok_or_else(|| {
+                        (
+                            CODE_MAP,
+                            format!("gives no number for option '{choice}' of {{{reference}}}"),
+                        )
+                    })?;
+                Decimal::parse(number).map_err(|_| {
+                    (
+                        CODE_MAP,
+                        format!("gives option '{choice}' of {{{reference}}} no decimal number"),
+                    )
+                })?
+            }
+        };
+        values.insert(reference, n);
+    }
+    formula
+        .evaluate(|r| values.get(r).copied())
+        .map_err(|e| (e.code(), format!("cannot be computed: {e}")))
 }
 
 /// Compute formula fields. `compute` picks the formula fields to compute; every other field,
@@ -1006,65 +1098,9 @@ pub fn compute_formula_fields(
                 .trim()
                 .to_string()
         };
-        let empty_map = BTreeMap::new();
-        let map = &f.formula.as_ref().expect("parsed").map;
-        let mut values: BTreeMap<&str, Decimal> = BTreeMap::new();
-        for reference in formulas[&id].fields() {
-            let read = input(fields, reference).map_err(|(code, m)| fail(code, m))?;
-            let chosen = match &read {
-                Input::Number(x) | Input::Formula(x) => {
-                    let v = stored(x);
-                    let n = if v.is_empty() {
-                        Decimal::ZERO
-                    } else {
-                        Decimal::parse(&v).map_err(|e| {
-                            fail(
-                                e.code(),
-                                format!("reads {{{reference}}}, which holds no number"),
-                            )
-                        })?
-                    };
-                    values.insert(reference, n);
-                    continue;
-                }
-                Input::Checkbox(x) => {
-                    let ticked = stored(x).eq_ignore_ascii_case("true");
-                    let n = if ticked { Decimal::ONE } else { Decimal::ZERO };
-                    values.insert(reference, n);
-                    continue;
-                }
-                Input::Dropdown(x) => Some(stored(x)).filter(|v| !v.is_empty()),
-                Input::Radio(options) => options
-                    .iter()
-                    .find(|o| stored(o).eq_ignore_ascii_case("true"))
-                    .map(|o| o.label.as_deref().unwrap_or_default().trim().to_string()),
-            };
-            let n = match chosen {
-                None => Decimal::ZERO,
-                Some(choice) => {
-                    let number = map
-                        .get(reference)
-                        .unwrap_or(&empty_map)
-                        .get(&choice)
-                        .ok_or_else(|| {
-                            fail(
-                                CODE_MAP,
-                                format!("gives no number for option '{choice}' of {{{reference}}}"),
-                            )
-                        })?;
-                    Decimal::parse(number).map_err(|_| {
-                        fail(
-                            CODE_MAP,
-                            format!("gives option '{choice}' of {{{reference}}} no decimal number"),
-                        )
-                    })?
-                }
-            };
-            values.insert(reference, n);
-        }
-        let result = formulas[&id]
-            .evaluate(|r| values.get(r).copied())
-            .map_err(|e| fail(e.code(), format!("cannot be computed: {e}")))?;
+        let spec = f.formula.as_ref().expect("parsed");
+        let result = evaluate_spec(fields, spec, &formulas[&id], &stored)
+            .map_err(|(code, message)| fail(code, message))?;
         let number_format = f.number_format.clone().unwrap_or_default();
         let rounded = result
             .round(number_format.decimals)

@@ -58,7 +58,7 @@ fn set_result(bytes: Vec<u8>) {
 #[cfg_attr(not(feature = "signing"), allow(dead_code))]
 fn engine_err(e: SignPdfError) -> (i32, String) {
     let code = match &e {
-        SignPdfError::Workflow(_) => ERR_WORKFLOW,
+        SignPdfError::Workflow(_) | SignPdfError::Payment(_) => ERR_WORKFLOW,
         SignPdfError::Verification(_) => ERR_VERIFICATION,
         SignPdfError::Oidc(_) => ERR_IDENTITY,
         SignPdfError::Pades(_)
@@ -299,7 +299,8 @@ pub unsafe extern "C" fn signpdf_certificate_named(
 /// `{"ok": false, "error_code": "invalid_email", "check_message": "..."}` with the stable code
 /// of the refusal (`signpdf_core::FormatError::code`, catalogued in [`signpdf_message_codes`])
 /// and the field's own message when it has one, which the page shows instead of the standard
-/// one. An empty entry is `ok` and stored empty: whether the field must be answered is the
+/// one. A text entry holding a payment card number is refused (`value_card_number`, never with the
+/// field's own message), as signing refuses it. An empty entry is `ok` and stored empty: whether the field must be answered is the
 /// page's check. Status [`ERR_DECODE`] for JSON or UTF-8 that cannot be read, `10` for rules the
 /// engine would refuse at preparation (an unknown currency, a refused pattern...).
 ///
@@ -326,7 +327,18 @@ fn check_value(field: &[u8], value: &[u8]) -> Result<Vec<u8>, (i32, String)> {
     let check = rules
         .check()
         .map_err(|e| (ERR_WORKFLOW, format!("the field {e}")))?;
-    let result = match check.check(value) {
+    let checked = check.check(value);
+    if let Some(e) = checked
+        .as_deref()
+        .ok()
+        .and_then(|v| signpdf_core::refuse_card_number(rules.field_type, v).err())
+    {
+        // Not the field's own message, which says what the field takes.
+        return Ok(serde_json::json!({"ok": false, "error_code": e.code()})
+            .to_string()
+            .into_bytes());
+    }
+    let result = match checked {
         Ok(canonical) => serde_json::json!({
             "ok": true,
             "display": check.display(&canonical),
@@ -480,37 +492,16 @@ pub unsafe extern "C" fn signpdf_check_fields(ptr: *const u8, len: usize) -> i32
 
 /// The work of [`signpdf_check_fields`].
 fn check_fields(input: &[u8]) -> Result<Vec<u8>, (i32, String)> {
-    let bad = |what: &str| (ERR_DECODE, format!("invalid input: {what}"));
     let input: serde_json::Value =
-        serde_json::from_slice(input).map_err(|e| bad(&e.to_string()))?;
+        serde_json::from_slice(input).map_err(|e| bad_input(&e.to_string()))?;
     let fields: Vec<signpdf_core::Field> =
         serde_json::from_value(input.get("fields").cloned().unwrap_or_default())
-            .map_err(|e| bad(&format!("fields: {e}")))?;
+            .map_err(|e| bad_input(&format!("fields: {e}")))?;
     let mut signers: Vec<(String, u32)> = Vec::new();
-    for s in input
-        .get("signers")
-        .and_then(|s| s.as_array())
-        .into_iter()
-        .flatten()
-    {
-        let id = s
-            .get("id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| bad("a signer has no id"))?;
-        let order = s
-            .get("order")
-            .and_then(|v| v.as_u64())
-            .and_then(|o| u32::try_from(o).ok())
-            .ok_or_else(|| bad("a signer has no order"))?;
-        signers.push((id.to_string(), order));
+    for (id, order, _) in form_signers(&input)? {
+        signers.push((id, order));
     }
-    let signing_order: signpdf_core::SigningOrder = serde_json::from_value(
-        input
-            .get("signing_order")
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!("sequential")),
-    )
-    .map_err(|e| bad(&format!("signing_order: {e}")))?;
+    let signing_order = form_signing_order(&input)?;
     let result = match signpdf_core::check_smart_fields(&fields, &signers, signing_order) {
         Ok(()) => serde_json::json!({"ok": true}),
         Err(e) => serde_json::json!({
@@ -518,6 +509,239 @@ fn check_fields(input: &[u8]) -> Result<Vec<u8>, (i32, String)> {
         }),
     };
     Ok(result.to_string().into_bytes())
+}
+
+fn bad_input(what: &str) -> (i32, String) {
+    (ERR_DECODE, format!("invalid input: {what}"))
+}
+
+/// A signer of a form: id, order and role (empty for none).
+type FormSigner = (String, u32, String);
+
+/// The `signers` of a form.
+fn form_signers(input: &serde_json::Value) -> Result<Vec<FormSigner>, (i32, String)> {
+    let listed: Vec<&serde_json::Value> = input
+        .get("signers")
+        .and_then(|s| s.as_array())
+        .into_iter()
+        .flatten()
+        .collect();
+    // An approver or a group makes the document one of envelope schema 19, where only the slot's
+    // `action` says who cannot pay. Without either, the free-text role does, as in version 18.
+    let approves =
+        |s: &serde_json::Value| s.get("action").and_then(|v| v.as_str()) == Some("approve");
+    let has_list = |s: &serde_json::Value| {
+        [Some(s), s.get("identity_policy")]
+            .into_iter()
+            .flatten()
+            .any(|v| v.get("allowed_emails").is_some())
+    };
+    let by_action = listed.iter().any(|s| approves(s) || has_list(s));
+    let mut signers = Vec::new();
+    for s in listed {
+        let id = s
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| bad_input("a signer has no id"))?;
+        let order = s
+            .get("order")
+            .and_then(|v| v.as_u64())
+            .and_then(|o| u32::try_from(o).ok())
+            .ok_or_else(|| bad_input("a signer has no order"))?;
+        let role = if approves(s) {
+            "approver"
+        } else if by_action {
+            ""
+        } else {
+            s.get("role").and_then(|v| v.as_str()).unwrap_or_default()
+        };
+        signers.push((id.to_string(), order, role.to_string()));
+    }
+    Ok(signers)
+}
+
+/// The `signing_order` of a form (sequential unless it says otherwise).
+fn form_signing_order(
+    input: &serde_json::Value,
+) -> Result<signpdf_core::SigningOrder, (i32, String)> {
+    serde_json::from_value(
+        input
+            .get("signing_order")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!("sequential")),
+    )
+    .map_err(|e| bad_input(&format!("signing_order: {e}")))
+}
+
+/// Check the payment fields of a form as an editor or a service builds it, with the rules
+/// `prepare` and the verifier apply (envelope schema 18, `signpdf_core::payment`). Input JSON: as
+/// for [`signpdf_check_fields`], with each signer's `role`, `action` and
+/// `allowed_emails` (an approver cannot pay; in a form with neither an approver nor a list, a role
+/// `approver` or `cc` cannot either) and `"test": true` for a test document (which takes only test payments).
+///
+/// Result (status `0`), JSON: `{"ok": true}` or `{"ok": false, "field": "<id>", "error_code":
+/// "payment_terms_invalid", "member": "lines[0].label", "reason": "formula_unknown_field",
+/// "message": "..."}` with the first rule broken, the member of the terms and, for a formula or an
+/// amount, the code of its own rule. Status [`ERR_DECODE`] for JSON that cannot be read, terms
+/// with an unknown or missing member included.
+///
+/// # Safety
+/// The pointer/length pair must describe readable memory.
+#[no_mangle]
+pub unsafe extern "C" fn signpdf_check_payment_terms(ptr: *const u8, len: usize) -> i32 {
+    finish(check_payment_terms(bytes(ptr, len)))
+}
+
+/// The work of [`signpdf_check_payment_terms`].
+fn check_payment_terms(input: &[u8]) -> Result<Vec<u8>, (i32, String)> {
+    let input: serde_json::Value =
+        serde_json::from_slice(input).map_err(|e| bad_input(&e.to_string()))?;
+    let fields = envelope_fields(&input)?;
+    let signers = form_signers(&input)?;
+    let slots: Vec<signpdf_core::payment::PaymentSlot<'_>> = signers
+        .iter()
+        .map(|(id, order, role)| signpdf_core::payment::PaymentSlot {
+            id,
+            order: *order,
+            role,
+        })
+        .collect();
+    let test = input.get("test").and_then(|t| t.as_bool()) == Some(true);
+    let order = form_signing_order(&input)?;
+    let result = match signpdf_core::payment::check_payment_fields(&fields, &slots, order, test) {
+        Ok(()) => serde_json::json!({"ok": true}),
+        Err(e) => payment_refusal(&e),
+    };
+    Ok(result.to_string().into_bytes())
+}
+
+/// The `fields` of an envelope, or of an object that has only them.
+fn envelope_fields(
+    envelope: &serde_json::Value,
+) -> Result<Vec<signpdf_core::Field>, (i32, String)> {
+    let fields = envelope
+        .get("fields")
+        .ok_or_else(|| bad_input("it has no fields"))?;
+    serde_json::from_value(fields.clone()).map_err(|e| bad_input(&format!("fields: {e}")))
+}
+
+/// A payment refusal as the exports answer it.
+fn payment_refusal(e: &signpdf_core::PaymentError) -> serde_json::Value {
+    let mut refused = serde_json::json!({
+        "ok": false, "field": e.field, "error_code": e.code, "message": e.to_string(),
+    });
+    if let Some(member) = &e.member {
+        refused["member"] = serde_json::json!(member);
+    }
+    if let Some(reason) = e.reason {
+        refused["reason"] = serde_json::json!(reason);
+    }
+    refused
+}
+
+/// What signer `signer` has to pay with the answers given so far (envelope schema 18): the same
+/// computation signing seals and the verifier repeats, so the amount a page shows, the amount a
+/// service asks the processor to hold and the amount in the document cannot differ.
+///
+/// `envelope`: the envelope's JSON, or an object with its `fields` alone (earlier signers' values
+/// in them). `answers`: the signer's current entries by field id as JSON, as for
+/// [`signpdf_field_visibility`], or empty; entries for another signer's field are ignored.
+///
+/// Result (status `0`), JSON: `{"ok": true, "status": "due", "field": "<id>", "amount":
+/// "250.00", "minor": 25000, "currency": "USD", "lines": [{"label": "...", "amount": "250.00"}],
+/// "balance": {"label": "...", "amount": "..."}}`. `status` is `due`, `none` (the total is zero),
+/// `hidden` (the answers hide the payment field) or `no_payment` (this signer has none); the last
+/// two carry no amount. Or `{"ok": false, "field": "<id>", "error_code": "negative_amount",
+/// "member": "lines", "message": "..."}` when no amount can be asked for: a total below zero, one
+/// over the maximum (`amount_over_maximum`), or a formula that cannot be computed. Status
+/// [`ERR_DECODE`] for JSON or UTF-8 that cannot be read.
+///
+/// # Safety
+/// Pointer/length pairs must describe readable memory.
+#[no_mangle]
+pub unsafe extern "C" fn signpdf_payment_due(
+    envelope_ptr: *const u8,
+    envelope_len: usize,
+    signer_ptr: *const u8,
+    signer_len: usize,
+    answers_ptr: *const u8,
+    answers_len: usize,
+) -> i32 {
+    let envelope = bytes(envelope_ptr, envelope_len);
+    let signer = bytes(signer_ptr, signer_len);
+    let answers = bytes(answers_ptr, answers_len);
+    finish(payment_due(envelope, signer, answers).map(|due| {
+        match due {
+            Ok(due) => {
+                let mut result = serde_json::json!(due);
+                result["ok"] = serde_json::json!(true);
+                result
+            }
+            Err(e) => payment_refusal(&e),
+        }
+        .to_string()
+        .into_bytes()
+    }))
+}
+
+type PaymentAnswer<T> = Result<Result<T, signpdf_core::PaymentError>, (i32, String)>;
+
+/// The work of [`signpdf_payment_due`].
+fn payment_due(envelope: &[u8], signer: &[u8], answers: &[u8]) -> PaymentAnswer<signpdf_core::Due> {
+    let envelope: serde_json::Value =
+        serde_json::from_slice(envelope).map_err(|e| bad_input(&format!("envelope: {e}")))?;
+    let fields = envelope_fields(&envelope)?;
+    let signer = std::str::from_utf8(signer).map_err(|_| bad_input("the signer is not UTF-8"))?;
+    let answers: std::collections::BTreeMap<String, String> = if answers.is_empty() {
+        Default::default()
+    } else {
+        serde_json::from_slice(answers).map_err(|e| bad_input(&format!("answers: {e}")))?
+    };
+    Ok(signpdf_core::payment::due(&fields, signer, &answers))
+}
+
+/// The value of signer `signer`'s payment field, as the sign request carries it and the envelope
+/// stores it. `envelope`, `signer` and `answers` are as for [`signpdf_payment_due`]; `hold` is the
+/// card hold as JSON (`{"reference": "pi_...", "brand": "visa", "last4": "4242", "wallet":
+/// "apple_pay", "at": "2026-12-22T10:15:00Z", "keep_card": false, "text": "pay-1", "lang": "en",
+/// "statement": "..."}`, `wallet` optional), or empty for a payment that is not made (nothing
+/// due, or an optional one).
+///
+/// Result (status `0`), JSON: `{"ok": true, "value": "<the canonical text>"}`, or `{"ok": false,
+/// "field": "<id>", "error_code": "payment_value_invalid", "member": "last4", "message": "..."}`.
+/// Status [`ERR_DECODE`] for JSON or UTF-8 that cannot be read.
+///
+/// # Safety
+/// Pointer/length pairs must describe readable memory.
+#[no_mangle]
+pub unsafe extern "C" fn signpdf_payment_value(
+    envelope_ptr: *const u8,
+    envelope_len: usize,
+    signer_ptr: *const u8,
+    signer_len: usize,
+    answers_ptr: *const u8,
+    answers_len: usize,
+    hold_ptr: *const u8,
+    hold_len: usize,
+) -> i32 {
+    let envelope = bytes(envelope_ptr, envelope_len);
+    let signer = bytes(signer_ptr, signer_len);
+    let answers = bytes(answers_ptr, answers_len);
+    let hold = bytes(hold_ptr, hold_len);
+    finish((|| {
+        let hold: Option<signpdf_core::Hold> = if hold.is_empty() {
+            None
+        } else {
+            Some(serde_json::from_slice(hold).map_err(|e| bad_input(&format!("hold: {e}")))?)
+        };
+        let value = payment_due(envelope, signer, answers)?
+            .and_then(|due| signpdf_core::payment::value_for(&due, hold.as_ref()));
+        let result = match value {
+            Ok(value) => serde_json::json!({"ok": true, "value": value}),
+            Err(e) => payment_refusal(&e),
+        };
+        Ok(result.to_string().into_bytes())
+    })())
 }
 
 /// The well-known trust store as JSON (issuers + bundled TSA anchor, no pinned keys).

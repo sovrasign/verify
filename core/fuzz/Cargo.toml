@@ -115,3 +115,10 @@ path = "fuzz_targets/formats.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "payment"
+path = "fuzz_targets/payment.rs"
+test = false
+doc = false
+bench = false

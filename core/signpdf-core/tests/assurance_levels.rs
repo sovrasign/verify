@@ -15,7 +15,7 @@ mod common;
 use common::*;
 use signpdf_core::crypto::{sha256_hex, KeyPair};
 use signpdf_core::oidc::testing::shared_es256;
-use signpdf_core::oidc::ACR_EMAIL_OTP;
+use signpdf_core::oidc::{ACR_ACCOUNT, ACR_EMAIL_OTP, ACR_PASSKEY};
 use signpdf_core::workflow::{PrepareRequest, SignRequest, SignerSpec};
 use signpdf_core::{
     compute_nonce, container, prepare, read_envelope, sign, verify, IssuerKind, Level, Method,
@@ -97,7 +97,7 @@ fn every_identity_has_a_computed_level_and_basis() {
     assert_eq!(report.signatures[0].basis[0].method, Method::EmailCode);
     assert_eq!(
         report.signatures[0].basis[0].describe(),
-        format!("email confirmed with a one-time code from {ISSUER}")
+        format!("email confirmed with a one-time code or a passkey by {ISSUER}")
     );
 
     // An identity the verifier does not trust shows no level.
@@ -231,4 +231,179 @@ fn a_prepare_request_may_still_name_the_version_3_requirement() {
     json["signers"][0]["identity_policy"]["min_level"] = "L3".into();
     let err = serde_json::from_value::<SignerSpec>(json["signers"][0].clone()).unwrap_err();
     assert!(err.to_string().contains("both"), "{err}");
+}
+
+/// The text lines of the certificate that start with `what` (after the indent).
+fn certificate_lines(report: &signpdf_core::VerificationReport, what: &str) -> Vec<String> {
+    let pdf = signpdf_core::certificate::render(report);
+    String::from_utf8_lossy(&pdf)
+        .split('(')
+        .filter(|l| l.trim_start().starts_with(what))
+        .map(|l| l.split(')').next().unwrap_or(l).trim().to_string())
+        .collect()
+}
+
+#[test]
+fn the_certificate_names_the_method_used_and_never_calls_a_passkey_a_code() {
+    let prepared = prepared_for("ann@example.com", Level::L1, vec![]);
+    // (the token's `acr`, the report's `shown_by`, the certificate's method, the evidence)
+    for (acr, shown_by, method, words) in [
+        (
+            Some(ACR_EMAIL_OTP),
+            Some("code"),
+            "Email code",
+            "email confirmed with a one-time code from",
+        ),
+        (
+            Some(ACR_PASSKEY),
+            Some("passkey"),
+            "Passkey",
+            "confirmed with a passkey of their account at",
+        ),
+        // An account's token from before it said how the member signed in.
+        (
+            Some(ACR_ACCOUNT),
+            Some("account"),
+            "Own account",
+            "confirmed with their own account at",
+        ),
+        // A token that names no method: the verifier can't tell, and says so.
+        (
+            None,
+            None,
+            "Email code or passkey",
+            "email confirmed with a one-time code or a passkey by",
+        ),
+        (
+            Some("urn:other"),
+            None,
+            "Email code or passkey",
+            "email confirmed with a one-time code or a passkey by",
+        ),
+    ] {
+        let (k, r) = request_with(
+            &prepared,
+            "ann@example.com",
+            acr.map_or(serde_json::json!({}), |a| serde_json::json!({ "acr": a })),
+        );
+        let signed = sign(&prepared, &k, &r).unwrap();
+        let report = verify(&signed, &trust_as(IssuerKind::EmailCode)).unwrap();
+        assert!(report.valid, "{:?}", report.messages);
+        let s = &report.signatures[0];
+        // Only the words differ: the same method, level and verdict for each.
+        assert_eq!(s.level, Some(Level::L1));
+        assert_eq!(s.basis[0].method, Method::EmailCode);
+        assert_eq!(s.basis[0].describe(), format!("{words} {ISSUER}"));
+        let json = serde_json::to_value(&s.basis[0]).unwrap();
+        assert_eq!(json.get("shown_by").and_then(|v| v.as_str()), shown_by);
+        let lines = certificate_lines(&report, "Method used:");
+        assert_eq!(lines.last().unwrap(), &format!("Method used: {method}"));
+
+        // With a phone code on top, both.
+        let mut report = report;
+        let mut phone = report.signatures[0].basis[0].clone();
+        phone.method = Method::Phone;
+        phone.shown_by = None;
+        report.signatures[0].basis.push(phone);
+        let lines = certificate_lines(&report, "Method used:");
+        assert_eq!(
+            lines.last().unwrap(),
+            &format!("Method used: {method} + phone code")
+        );
+    }
+
+    // A provider the trust list does not know: its evidence is not accepted, so the certificate
+    // names no method at all (never "Email code or passkey").
+    let (k, r) = request_with(&prepared, "ann@example.com", serde_json::json!({}));
+    let signed = sign(&prepared, &k, &r).unwrap();
+    let report = verify(&signed, &TrustStore::empty()).unwrap();
+    assert!(certificate_lines(&report, "Method used:").is_empty());
+    assert!(report.signatures[0].basis.is_empty());
+}
+
+#[test]
+fn a_provider_of_unknown_kind_that_names_no_method_is_not_specified() {
+    // A provider the trust store pins without saying what kind it is counts as an email-code
+    // provider (the least a verified email shows), but nothing says it offers codes or passkeys.
+    const IDP: &str = "https://id.example.test";
+    let mut unknown = trust();
+    unknown.add_jwks(IDP, &shared_es256().jwks());
+    unknown.add_audience(IDP, AUDIENCE);
+    let mut listed = unknown.clone();
+    listed
+        .set_issuer_kind(IDP, Some(IssuerKind::EmailCode))
+        .unwrap();
+    let pdf = container::make_sample_pdf("NDA");
+    let mut signer = spec("s1", "Ann", "ann@example.com", 1);
+    signer.identity_policy.allowed_issuers = vec![IDP.into()];
+    let (key, req) = prepare_request(&pdf, vec![signer], vec![], SigningOrder::Sequential);
+    let prepared = prepare(&pdf, &req, &key).unwrap();
+    for (acr, shown_by, method, words) in [
+        (
+            None,
+            "not-specified",
+            "Not specified",
+            "email confirmed by https://id.example.test, method not specified",
+        ),
+        (
+            Some("urn:other"),
+            "not-specified",
+            "Not specified",
+            "email confirmed by https://id.example.test, method not specified",
+        ),
+        (
+            Some(ACR_PASSKEY),
+            "passkey",
+            "Passkey",
+            "confirmed with a passkey of their account at https://id.example.test",
+        ),
+    ] {
+        let mut extra = serde_json::json!({ "iss": IDP });
+        if let Some(acr) = acr {
+            extra["acr"] = acr.into();
+        }
+        let (k, mut r) = request_with(&prepared, "ann@example.com", extra);
+        r.allowed_issuers = vec![IDP.into()];
+        let signed = sign(&prepared, &k, &r).unwrap();
+        let report = verify(&signed, &unknown).unwrap();
+        let as_listed = verify(&signed, &listed).unwrap();
+        assert!(report.valid && as_listed.valid, "{:?}", report.messages);
+        // Words only: the level and the method are the ones a listed provider gives.
+        let (u, l) = (&report.signatures[0], &as_listed.signatures[0]);
+        assert_eq!((u.level, u.basis[0].method), (l.level, l.basis[0].method));
+        assert_eq!(u.level, Some(Level::L1));
+        assert_eq!(u.basis[0].describe(), words);
+        let json = serde_json::to_value(&u.basis[0]).unwrap();
+        assert_eq!(json["shown_by"], shown_by);
+        let lines = certificate_lines(&report, "Method used:");
+        assert_eq!(lines.last().unwrap(), &format!("Method used: {method}"));
+        if acr.is_none() {
+            let lines = certificate_lines(&as_listed, "Method used:");
+            assert_eq!(lines.last().unwrap(), "Method used: Email code or passkey");
+        }
+    }
+}
+
+#[test]
+fn a_provider_goes_by_its_name_in_the_method_used() {
+    let pdf = container::make_sample_pdf("NDA");
+    let (pk, req) = two_signer_request(&pdf);
+    let prepared = prepare(&pdf, &req, &pk).unwrap();
+    let report = verify(&prepared, &trust()).unwrap();
+    let mut basis = report.preparer.unwrap().basis[0].clone();
+    for (issuer, words) in [
+        ("https://accounts.google.com", "Verified with Google"),
+        (
+            "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0",
+            "Verified with Microsoft",
+        ),
+        ("https://appleid.apple.com", "Verified with Apple"),
+        (
+            "https://login.contoso.example/x",
+            "Verified with login.contoso.example sign-in",
+        ),
+    ] {
+        basis.issuer = issuer.into();
+        assert_eq!(basis.method_used(), words);
+    }
 }

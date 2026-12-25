@@ -258,6 +258,11 @@ pub fn builtin_issuer_kind(iss: &str, tid: Option<&str>) -> Option<IssuerKind> {
 /// shows an email code and never more, whatever its issuer is recorded as.
 pub const ACR_EMAIL_OTP: &str = "urn:signpdf:acr:email-otp";
 
+/// The `acr` of a token a signing service issues when a signer uses a passkey of their account at
+/// the address instead of a new code. The level stays the email code's (L1): the account rests on
+/// an emailed code. The report says it was a passkey ([`Basis::shown_by`]).
+pub const ACR_PASSKEY: &str = "urn:signpdf:acr:passkey";
+
 /// The `acr` of a token a signing service issues from a member's live app session, for "Sign it
 /// myself" (the signer is the account that prepared the document). It shows that session
 /// ([`Method::AccountSession`]) and never more, whatever its issuer is recorded as; its `amr`
@@ -271,6 +276,36 @@ pub const ACR_ACCOUNT_SESSION: &str = "urn:signpdf:acr:account-session";
 /// code (Sovrasign Run 73: a preparer signed in with Microsoft read "email confirmed with a
 /// one-time code"). Without a readable `amr` and `auth_time` it shows an email code, as before.
 pub const ACR_ACCOUNT: &str = "urn:signpdf:acr:account";
+
+/// What an email-code provider's token says the person used ([`Basis::shown_by`]). It changes the
+/// words only: the method stays [`Method::EmailCode`] and the level L1 whichever it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShownBy {
+    /// A one-time code ([`ACR_EMAIL_OTP`]).
+    Code,
+    /// A passkey of their account at the service ([`ACR_PASSKEY`]).
+    Passkey,
+    /// Their account at the service, without saying how they signed in to it ([`ACR_ACCOUNT`]
+    /// from before the token carried `amr` and `auth_time`).
+    Account,
+    /// The token names no method, and nothing says what kind of provider the issuer is
+    /// ([`crate::trust::TrustStore::known_issuer_kind`]): not even that it offers codes and
+    /// passkeys, as a provider the trust store lists as `email-code` does.
+    NotSpecified,
+}
+
+impl ShownBy {
+    /// What the token's `acr` names; `None` when it names none of these.
+    fn of(acr: Option<&str>) -> Option<ShownBy> {
+        match acr? {
+            ACR_EMAIL_OTP => Some(ShownBy::Code),
+            ACR_PASSKEY => Some(ShownBy::Passkey),
+            ACR_ACCOUNT => Some(ShownBy::Account),
+            _ => None,
+        }
+    }
+}
 
 /// How and when a member signed in to their account at the signing service, as a token with
 /// [`ACR_ACCOUNT_SESSION`] states it: the `amr` values (`fed-microsoft`, `fed-google`,
@@ -319,14 +354,78 @@ pub struct Basis {
     /// For [`Method::AccountSession`]: how and when the member signed in to the service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<SessionSignIn>,
+    /// For [`Method::EmailCode`]: what the token says the person used. Absent when it does not
+    /// say and the trust store lists the issuer as an email-code provider (then a code or a
+    /// passkey); [`ShownBy::NotSpecified`] when it does not say and the store does not either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_by: Option<ShownBy>,
 }
 
 impl Basis {
+    /// The method in the few words the hosted service's certificate uses ("Email code",
+    /// "Passkey", "Verified with Google"), for the certificate's "Method used" line.
+    pub fn method_used(&self) -> String {
+        match self.method {
+            Method::EmailCode => match self.shown_by {
+                Some(ShownBy::Code) => "Email code",
+                Some(ShownBy::Passkey) => "Passkey",
+                Some(ShownBy::Account) => "Own account",
+                Some(ShownBy::NotSpecified) => "Not specified",
+                None => "Email code or passkey",
+            }
+            .into(),
+            Method::AccountSession => "Own account".into(),
+            Method::Account | Method::Organization => {
+                if self.issuer == DEV_ISSUER {
+                    return "Test identity (development only)".into();
+                }
+                let known = [
+                    ("https://accounts.google.com", "Google"),
+                    ("accounts.google.com", "Google"),
+                    ("https://appleid.apple.com", "Apple"),
+                ];
+                if let Some((_, name)) = known.iter().find(|(iss, _)| *iss == self.issuer) {
+                    return format!("Verified with {name}");
+                }
+                if [
+                    "https://login.microsoftonline.com/",
+                    "https://sts.windows.net/",
+                ]
+                .iter()
+                .any(|p| self.issuer.starts_with(p))
+                {
+                    return "Verified with Microsoft".into();
+                }
+                let host = self
+                    .issuer
+                    .split_once("://")
+                    .map_or(self.issuer.as_str(), |x| x.1);
+                format!(
+                    "Verified with {} sign-in",
+                    host.split('/').next().unwrap_or(host)
+                )
+            }
+            Method::Phone => "Phone code".into(),
+            Method::IdDocument => "Identity document".into(),
+            Method::Qualified => "Qualified signature".into(),
+        }
+    }
+
     /// The evidence in plain words: the method and who vouched for it, never a grade.
     pub fn describe(&self) -> String {
         let by = &self.issuer;
         match (self.method, &self.organization) {
-            (Method::EmailCode, _) => format!("email confirmed with a one-time code from {by}"),
+            (Method::EmailCode, _) => match self.shown_by {
+                Some(ShownBy::Code) => format!("email confirmed with a one-time code from {by}"),
+                Some(ShownBy::Passkey) => {
+                    format!("confirmed with a passkey of their account at {by}")
+                }
+                Some(ShownBy::Account) => format!("confirmed with their own account at {by}"),
+                Some(ShownBy::NotSpecified) => {
+                    format!("email confirmed by {by}, method not specified")
+                }
+                None => format!("email confirmed with a one-time code or a passkey by {by}"),
+            },
             (Method::AccountSession, _) => match &self.sign_in {
                 Some(s) => format!(
                     "signed in to their own account at {by} with {}, at {}",
@@ -450,6 +549,14 @@ pub struct IdentityPolicy {
     /// Exact email the signer must control (case-insensitive). Used for consumer slots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required_email: Option<String>,
+    /// From envelope schema 19: the 1 to [`MAX_ALLOWED_EMAILS`] addresses any **one** of which
+    /// may fill the slot, for a slot that stands for a group (the slot's name is the group's).
+    /// The verified email must be one of them, compared like `required_email`. Never beside
+    /// `required_email`, `required_subject` or `pin` (which name one person), nor a phone code
+    /// (one number): see [`IdentityPolicy::check_allowed_emails`]. Omitted when absent; an empty
+    /// list is refused, never read as "anyone".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_emails: Option<Vec<String>>,
     /// Email domain the signer must belong to (e.g. `contoso.com`). Used for enterprise slots.
     /// For organization identities the domain must also be vouched by the IdP: Google Workspace's
     /// `hd` must equal it, and Microsoft Entra identities must additionally match
@@ -493,6 +600,47 @@ pub struct IdentityPolicy {
     pub phone_hint: Option<String>,
 }
 
+/// The most addresses a slot's [`IdentityPolicy::allowed_emails`] may list.
+pub const MAX_ALLOWED_EMAILS: usize = 50;
+
+/// The longest address of [`IdentityPolicy::allowed_emails`], in bytes (RFC 5321).
+const MAX_EMAIL_LEN: usize = 254;
+
+/// Whether two email addresses are the same one: ASCII letters in any case, nothing else.
+pub(crate) fn same_email(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+/// Why `address` is not one an allowed list may hold, if it is not: `local@domain`, with no space
+/// or character that shows nothing or reorders the text. The joiners a name may hold are refused
+/// here: an address that looks like another one would never match the person's own.
+fn listed_address_problem(address: &str) -> Option<&'static str> {
+    if address.len() > MAX_EMAIL_LEN {
+        return Some("is longer than 254 bytes");
+    }
+    if address.chars().any(|c| {
+        c.is_control() || crate::documents::is_bidi_control(c) || crate::documents::shows_nothing(c)
+    }) {
+        return Some("holds a space, a control character or an invisible one");
+    }
+    match address.split_once('@') {
+        Some((local, domain))
+            if !local.is_empty() && !domain.is_empty() && !domain.contains('@') =>
+        {
+            None
+        }
+        _ => Some("is not an address like name@example.com"),
+    }
+}
+
+/// Reads a list that is there: `null` is no list, and is refused rather than read as absent.
+fn present_list<'de, D>(d: D) -> std::result::Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::<String>::deserialize(d).map(Some)
+}
+
 /// Why a token does not fill a pinned slot ([`VerifiedIdentity::satisfies`]); verifiers report it
 /// as `recipient_pin_mismatch`.
 pub const PIN_MISMATCH: &str =
@@ -511,6 +659,7 @@ impl Default for IdentityPolicy {
         Self {
             allowed_issuers: Vec::new(),
             required_email: None,
+            allowed_emails: None,
             required_domain: None,
             required_tenant: None,
             required_subject: None,
@@ -531,6 +680,8 @@ struct IdentityPolicyJson {
     allowed_issuers: Vec<String>,
     #[serde(default)]
     required_email: Option<String>,
+    #[serde(default, deserialize_with = "present_list")]
+    allowed_emails: Option<Vec<String>>,
     #[serde(default)]
     required_domain: Option<String>,
     #[serde(default)]
@@ -572,6 +723,7 @@ impl TryFrom<IdentityPolicyJson> for IdentityPolicy {
         Ok(IdentityPolicy {
             allowed_issuers: j.allowed_issuers,
             required_email: j.required_email,
+            allowed_emails: j.allowed_emails,
             required_domain: j.required_domain,
             required_tenant: j.required_tenant,
             required_subject: j.required_subject,
@@ -661,6 +813,62 @@ impl IdentityPolicy {
         }
     }
 
+    /// The rules of [`IdentityPolicy::allowed_emails`] (envelope schema 19), checked by `prepare`
+    /// and by the verifier on the prepared terms: 1 to [`MAX_ALLOWED_EMAILS`] different
+    /// addresses, each one that some account can have, and nothing beside the list that names one
+    /// person or would let someone outside it in. A policy without a list always passes.
+    pub fn check_allowed_emails(&self) -> std::result::Result<(), String> {
+        let Some(list) = &self.allowed_emails else {
+            return Ok(());
+        };
+        if list.is_empty() {
+            return Err("has an empty list of allowed addresses".into());
+        }
+        if list.len() > MAX_ALLOWED_EMAILS {
+            return Err(format!(
+                "allows {} addresses, and a slot takes at most {MAX_ALLOWED_EMAILS}",
+                list.len()
+            ));
+        }
+        for (what, there) in [
+            ("a required address", self.required_email.is_some()),
+            ("a required subject", self.required_subject.is_some()),
+            // A pin decides alone, whatever the address: it would let someone outside the list in.
+            ("a pinned account", self.pin.is_some()),
+            // The commitment is to one number, which a group does not share.
+            (
+                "a phone code",
+                self.required_methods.contains(&Method::Phone)
+                    || self.phone_commitment.is_some()
+                    || self.phone_hint.is_some(),
+            ),
+        ] {
+            if there {
+                return Err(format!(
+                    "has a list of allowed addresses and {what}: give one or the other"
+                ));
+            }
+        }
+        for (i, address) in list.iter().enumerate() {
+            if let Some(why) = listed_address_problem(address) {
+                return Err(format!("allows an address that {why} (number {})", i + 1));
+            }
+            if list[..i].iter().any(|other| same_email(other, address)) {
+                return Err(format!("allows the same address twice (number {})", i + 1));
+            }
+            if let Some(domain) = &self.required_domain {
+                let its = address.rsplit_once('@').map_or("", |(_, d)| d);
+                if !its.eq_ignore_ascii_case(domain) {
+                    return Err(format!(
+                        "allows an address outside its required domain '{domain}' (number {})",
+                        i + 1
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Human-readable weaknesses of this policy ("identity theater" checks, V6): constraints so
     /// loose that a signature filling the slot proves little about *who* signed.
     pub fn weaknesses(&self) -> Vec<String> {
@@ -669,6 +877,7 @@ impl IdentityPolicy {
             out.push("accepts any identity provider the verifier trusts".to_string());
         }
         if self.required_email.is_none()
+            && self.allowed_emails.is_none()
             && self.required_domain.is_none()
             && self.required_subject.is_none()
             && self.required_tenant.is_none()
@@ -990,6 +1199,7 @@ impl VerifiedIdentity {
             organization,
             phone_hint: None,
             sign_in: if session { self.sign_in.clone() } else { None },
+            shown_by: ShownBy::of(self.acr.as_deref()).filter(|_| method == Method::EmailCode),
         }];
         Assessment {
             level: basis
@@ -1057,6 +1267,16 @@ impl VerifiedIdentity {
                 ));
             }
         }
+        // Version 19: one of the listed addresses. Before the pin, which would answer alone (the
+        // two are refused together): nothing in a policy lets someone outside its list in.
+        if let Some(list) = &policy.allowed_emails {
+            if !list.iter().any(|a| same_email(a, &self.email)) {
+                return Err(format!(
+                    "verified email '{}' is not one of the slot's allowed addresses",
+                    self.email
+                ));
+            }
+        }
         // Version 14: a pinned slot is the account the pin names, in both binding modes. The pin
         // decides alone: the account's email (and its domain) may have changed since.
         if let Some(pin) = &policy.pin {
@@ -1066,7 +1286,7 @@ impl VerifiedIdentity {
             return Ok(());
         }
         if let Some(req) = &policy.required_email {
-            if !self.email.eq_ignore_ascii_case(req) {
+            if !same_email(&self.email, req) {
                 return Err(format!(
                     "verified email '{}' does not match the slot's required email",
                     self.email
@@ -1701,6 +1921,7 @@ mod tests {
                 organization: None,
                 phone_hint: None,
                 sign_in: None,
+                shown_by: None,
             }]
         );
         assert_eq!(id.assess(IssuerKind::EmailCode).level, Level::L1);
@@ -1779,7 +2000,7 @@ mod tests {
                 && text.contains("with Microsoft"),
             "{text}"
         );
-        // Without a readable sign-in: an email code, as before.
+        // Without a readable sign-in: the email code's method and level, as before.
         for claims in [
             serde_json::json!({ "acr": ACR_ACCOUNT }),
             serde_json::json!({ "acr": ACR_ACCOUNT, "amr": [], "auth_time": 1_700_000_000 }),
@@ -1877,6 +2098,7 @@ mod tests {
                 organization: None,
                 phone_hint: None,
                 sign_in: None,
+                shown_by: None,
             }],
         };
         let policy = |min_level, required_methods| IdentityPolicy {
@@ -1967,6 +2189,7 @@ mod tests {
             organization: None,
             phone_hint: Some("42".into()),
             sign_in: None,
+            shown_by: None,
         };
         assert_eq!(
             b.describe(),
@@ -2226,6 +2449,7 @@ mod tests {
             phone_hint: None,
             allowed_issuers: vec![ISS.into()],
             required_email: Some("bob@contoso.com".into()),
+            allowed_emails: None,
             required_domain: None,
             required_tenant: None,
             required_subject: None,
@@ -2244,6 +2468,7 @@ mod tests {
             phone_hint: None,
             allowed_issuers: vec![],
             required_email: Some("bob@contoso.com".into()),
+            allowed_emails: None,
             required_domain: None,
             required_tenant: None,
             required_subject: None,
@@ -2281,6 +2506,7 @@ mod tests {
             phone_hint: None,
             allowed_issuers: vec![],
             required_email: None,
+            allowed_emails: None,
             required_domain: Some("contoso.com".into()),
             required_tenant: None,
             required_subject: None,

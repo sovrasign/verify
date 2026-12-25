@@ -95,6 +95,7 @@ fn sig_field(id: &str, signer: &str) -> Field {
         name: None,
         condition: None,
         prefill: None,
+        payment: None,
     }
 }
 
@@ -117,6 +118,7 @@ fn nda_request(pdf: &[u8], preparer: &Identity) -> PrepareRequest {
                 handle: "alice@example.com".into(),
                 role: "Disclosing Party".into(),
                 order: 1,
+                action: Default::default(),
                 identity_policy: consumer_policy("alice@example.com"),
             },
             SignerSpec {
@@ -125,6 +127,7 @@ fn nda_request(pdf: &[u8], preparer: &Identity) -> PrepareRequest {
                 handle: "bob@example.com".into(),
                 role: "Receiving Party".into(),
                 order: 2,
+                action: Default::default(),
                 identity_policy: consumer_policy("bob@example.com"),
             },
         ],

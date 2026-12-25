@@ -26,15 +26,15 @@ use signpdf_core::initials::InitialsRule;
 use signpdf_core::ink::{PathSegment, SignatureDrawing};
 use signpdf_core::model::{
     AuditAction, AuditEntry, EnvelopeDocument, EsignConsent, IdStamp, RecordKind, SignatureRecord,
-    StampColor,
+    SlotAction, StampColor,
 };
 use signpdf_core::numbers::{NumberFormat, NumberStyle};
 use signpdf_core::oidc::{IdentityPolicy, Level, Method};
 use signpdf_core::schema::{decode_envelope, encode_envelope};
 use signpdf_core::workflow::read_envelope;
 use signpdf_core::{
-    container, prepare, sign, verify, Envelope, Field, FieldType, Policy, Rect, Signer,
-    SignerStatus, SigningOrder, TimestampPolicy,
+    container, prepare, sign, verify, Envelope, Field, FieldType, PaymentLine, PaymentTerms,
+    Policy, Rect, Signer, SignerStatus, SigningOrder, TimestampPolicy,
 };
 
 /// The number of cases for the properties that sign: `PROPTEST_CASES` when set, else `default`.
@@ -168,8 +168,60 @@ fn field() -> impl Strategy<Value = Field> {
                 name: None,
                 condition: None,
                 prefill: None,
+                payment: None,
             },
         )
+}
+
+/// Terms of a payment, any text in them: the envelope keeps them exactly, whatever the rules say.
+fn payment_terms() -> impl Strategy<Value = PaymentTerms> {
+    let line = || {
+        (text(), opt(text()), opt(text())).prop_map(|(label, amount, expr)| PaymentLine {
+            label,
+            amount,
+            formula: expr.map(|expr| signpdf_core::FormulaSpec {
+                expr,
+                map: Default::default(),
+            }),
+        })
+    };
+    (
+        (text(), text(), text(), text(), text(), text()),
+        vec(line(), 0..4),
+        (any::<i64>(), text(), any::<bool>(), opt(line())),
+        (opt(text()), any::<bool>()),
+    )
+        .prop_map(
+            |(
+                (processor, account, payee, payee_country, contact, currency),
+                lines,
+                (max, timing, tax_included, balance),
+                (refund_terms, test),
+            )| PaymentTerms {
+                processor,
+                account,
+                payee,
+                payee_country,
+                contact,
+                currency,
+                lines,
+                max,
+                timing,
+                tax_included,
+                balance,
+                refund_terms,
+                test,
+            },
+        )
+}
+
+/// A payment field (envelope schema 18).
+fn payment_field() -> impl Strategy<Value = Field> {
+    (field().boxed(), payment_terms().boxed()).prop_map(|(f, terms)| Field {
+        field_type: FieldType::Payment,
+        payment: Some(terms),
+        ..f
+    })
 }
 
 fn level() -> impl Strategy<Value = Level> {
@@ -185,6 +237,7 @@ fn identity_policy() -> impl Strategy<Value = IdentityPolicy> {
         opt(text()),
         level(),
         prop::sample::subsequence(Method::ALL.to_vec(), 0..=3),
+        opt(vec(text(), 0..3)),
     )
         .prop_map(
             |(
@@ -195,6 +248,7 @@ fn identity_policy() -> impl Strategy<Value = IdentityPolicy> {
                 required_subject,
                 min_level,
                 required_methods,
+                allowed_emails,
             )| IdentityPolicy {
                 confirm_at_signing: false,
                 pin: None,
@@ -202,6 +256,7 @@ fn identity_policy() -> impl Strategy<Value = IdentityPolicy> {
                 phone_hint: None,
                 allowed_issuers,
                 required_email,
+                allowed_emails,
                 required_domain,
                 required_tenant,
                 required_subject,
@@ -215,8 +270,13 @@ fn signer_status() -> impl Strategy<Value = SignerStatus> {
     prop_oneof![
         Just(SignerStatus::Pending),
         Just(SignerStatus::Signed),
+        Just(SignerStatus::Approved),
         Just(SignerStatus::Declined),
     ]
+}
+
+fn slot_action() -> impl Strategy<Value = SlotAction> {
+    prop_oneof![Just(SlotAction::Sign), Just(SlotAction::Approve)]
 }
 
 fn signer() -> impl Strategy<Value = Signer> {
@@ -228,12 +288,13 @@ fn signer() -> impl Strategy<Value = Signer> {
             text(),
             any::<u32>(),
             signer_status(),
+            slot_action(),
         ),
         (identity_policy(), opt(text()), opt(text())),
     )
         .prop_map(
             |(
-                (id, name, handle, role, order, status),
+                (id, name, handle, role, order, status, action),
                 (identity_policy, public_key, fingerprint),
             )| {
                 Signer {
@@ -242,6 +303,7 @@ fn signer() -> impl Strategy<Value = Signer> {
                     handle,
                     role,
                     order,
+                    action,
                     status,
                     identity_policy,
                     public_key,
@@ -460,7 +522,10 @@ fn envelope() -> impl Strategy<Value = Envelope> {
             any::<u64>(),
             vec(document(), 0..3),
             vec(signer(), 0..4),
-            vec(field(), 0..5),
+            vec(
+                prop_oneof![9 => field().boxed(), 1 => payment_field().boxed()],
+                0..5,
+            ),
             policy(),
             vec(signature_record(), 0..3),
             vec(audit_entry(), 0..4),
@@ -602,6 +667,90 @@ proptest! {
     }
 }
 
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// A payment comes to the exact sum of its lines, rounded once, half up: `fee` in cents times a
+    /// percentage for each formula line, and fixed cents. Held against a plain integer sum.
+    #[test]
+    fn a_payment_is_the_sum_of_its_lines_rounded_once(
+        fee in 0i128..10_000_000,
+        percents in vec(0i128..=100, 0..6),
+        cents in vec(-50_000i128..=50_000, 1..6),
+    ) {
+        let amount = |c: i128| {
+            let sign = if c < 0 { "-" } else { "" };
+            format!("{sign}{}.{:02}", c.abs() / 100, c.abs() % 100)
+        };
+        let formulas = percents.iter().map(|p| serde_json::json!({
+            "label": "share", "formula": {"expr": format!("{{fee}} * {p} / 100"), "map": {}},
+        }));
+        let fixed = cents.iter().map(|c| serde_json::json!({"label": "fixed", "amount": amount(*c)}));
+        let common = serde_json::json!({
+            "page": 0, "rect": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0},
+            "assigned_signer": "s1", "required": true,
+        });
+        let field = |own: serde_json::Value| {
+            let mut f = common.clone();
+            f.as_object_mut().unwrap().extend(own.as_object().unwrap().clone());
+            serde_json::from_value::<Field>(f).unwrap()
+        };
+        let fields = [
+            field(serde_json::json!({
+                "id": "fee", "field_type": "number", "number_format": {"decimals": 2},
+            })),
+            field(serde_json::json!({"id": "pay", "field_type": "payment", "payment": {
+                "processor": "stripe", "account": "acct_1", "payee": "P", "payee_country": "US",
+                "contact": "p@example.com", "currency": "USD", "max": 50_000,
+                "timing": "completion", "lines": formulas.chain(fixed).collect::<Vec<_>>(),
+            }})),
+        ];
+        let answers = [("fee".to_string(), amount(fee))].into();
+        let due = signpdf_core::payment::due(&fields, "s1", &answers);
+        // In hundredths of a cent, exactly.
+        let exact = fee * percents.iter().sum::<i128>() + 100 * cents.iter().sum::<i128>();
+        let rounded = (exact + 50).div_euclid(100);
+        match due {
+            Ok(due) => {
+                prop_assert_eq!(i128::from(due.minor.unwrap()), rounded);
+                prop_assert_eq!(due.amount.unwrap(), amount(rounded));
+            }
+            Err(e) if e.code == "negative_amount" => prop_assert!(exact < 0),
+            Err(e) => {
+                prop_assert_eq!(e.code, "amount_over_maximum");
+                prop_assert!(rounded > 5_000_000);
+            }
+        }
+    }
+
+    /// Any text at all: read as a payment value only when it is the one text of that payment.
+    #[test]
+    fn reading_a_payment_value_never_panics(
+        text in "\\PC{0,80}",
+        statement in "[a-z\"\\\\\n]{1,40}",
+        cut in any::<prop::sample::Index>(),
+        with in any::<char>(),
+    ) {
+        use signpdf_core::payment::parse_value;
+        prop_assert!(parse_value("pay", &text).map_or(true, |v| v.encode() == text));
+        let good = format!(
+            "{{\"v\":1,\"status\":\"held\",\"amount\":\"1.00\",\"currency\":\"USD\",\
+             \"reference\":\"pi_1\",\"brand\":\"visa\",\"last4\":\"4242\",\
+             \"at\":\"2026-12-22T10:15:00Z\",\"keep_card\":true,\"text\":\"t\",\"lang\":\"en\",\
+             \"statement\":{}}}",
+            serde_json::to_string(&statement).unwrap()
+        );
+        let read = parse_value("pay", &good);
+        prop_assert_eq!(read.is_ok(), !statement.trim().is_empty());
+        // One character changed: refused, or another payment with its own text.
+        let mut changed: Vec<char> = good.chars().collect();
+        let i = cut.index(changed.len());
+        changed[i] = with;
+        let changed: String = changed.into_iter().collect();
+        prop_assert!(parse_value("pay", &changed).map_or(true, |v| v.encode() == changed));
+    }
+}
+
 // ---- 2. the routing state machine ---------------------------------------------------------------
 
 /// The reference model of who may act: nobody once someone declined; under a parallel order
@@ -663,6 +812,7 @@ proptest! {
                     handle: format!("s{i}@example.com"),
                     role: "Party".into(),
                     order: *o,
+                    action: SlotAction::Sign,
                     status: *s,
                     identity_policy: IdentityPolicy::default(),
                     public_key: None,

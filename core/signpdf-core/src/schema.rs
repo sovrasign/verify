@@ -115,6 +115,8 @@ pub fn decode_envelope(bytes: &[u8]) -> Result<Envelope> {
             refuse_attachment_fields(&env)?;
             refuse_smart_fields(&env)?;
             refuse_phone_terms(&env)?;
+            refuse_payment_terms(&env)?;
+            refuse_approval_terms(bytes, &env)?;
             Ok(env)
         }),
     }
@@ -138,6 +140,8 @@ fn decode_supported(version: u64, bytes: &[u8]) -> Result<Envelope> {
         15 => v15::decode(bytes),
         16 => v16::decode(bytes),
         17 => v17::decode(bytes),
+        18 => v18::decode(bytes),
+        19 => v19::decode(bytes),
         // `support` and this table must list the same versions.
         v => Err(SignPdfError::Workflow(format!(
             "internal error: no decoder for supported envelope schema version {v}"
@@ -200,6 +204,19 @@ pub fn encode_envelope(env: &Envelope) -> Result<Vec<u8>> {
             env.schema_version
         )));
     }
+    if env.schema_version < PAYMENT_FROM && holds_payment_terms(env) {
+        return Err(SignPdfError::Workflow(format!(
+            "a version-{} envelope cannot hold a payment field",
+            env.schema_version
+        )));
+    }
+    if env.schema_version < APPROVAL_FROM && holds_approval_terms(env) {
+        return Err(SignPdfError::Workflow(format!(
+            "a version-{} envelope cannot hold a slot that approves, an approval or a slot's \
+             list of allowed addresses",
+            env.schema_version
+        )));
+    }
     match env.schema_version {
         3 => v3::encode(env),
         4 => v4::encode(env),
@@ -216,6 +233,8 @@ pub fn encode_envelope(env: &Envelope) -> Result<Vec<u8>> {
         15 => v15::encode(env),
         16 => v16::encode(env),
         17 => v17::encode(env),
+        18 => v18::encode(env),
+        19 => v19::encode(env),
         v if support(u64::from(v)) == VersionSupport::Newer => {
             Err(newer_version_error(u64::from(v)))
         }
@@ -619,6 +638,107 @@ mod v17 {
     pub(super) fn encode(env: &Envelope) -> Result<Vec<u8>> {
         encode_with_initials_rule(env, 17)
     }
+}
+
+/// Version 18: version 17 plus payment fields ([`crate::payment`]): the field type `payment`, its
+/// `payment` terms, and payment attestations beside the phone ones. Everything else is unchanged,
+/// so every other document is still prepared as an older version.
+mod v18 {
+    use super::*;
+
+    pub(super) fn decode(bytes: &[u8]) -> Result<Envelope> {
+        let value = levels_json(bytes, 18)?;
+        decode_with_initials_rule(value, 18)
+    }
+
+    pub(super) fn encode(env: &Envelope) -> Result<Vec<u8>> {
+        encode_with_initials_rule(env, 18)
+    }
+}
+
+/// Version 19: version 18 plus approvals and slots for a group: a slot's `action`
+/// ([`crate::model::SlotAction`]: `approve`), the record kind, slot status and audit action
+/// `approved`, and a slot policy's `allowed_emails`
+/// ([`crate::oidc::IdentityPolicy::allowed_emails`]). What a slot does comes from its `action`
+/// alone: a role named `approver` no longer decides it, as it does for a confirmation at opening
+/// in versions 14 to 18. Everything else is unchanged, so every other document is still prepared
+/// as an older version.
+mod v19 {
+    use super::*;
+
+    pub(super) fn decode(bytes: &[u8]) -> Result<Envelope> {
+        let value = levels_json(bytes, 19)?;
+        decode_with_initials_rule(value, 19)
+    }
+
+    pub(super) fn encode(env: &Envelope) -> Result<Vec<u8>> {
+        encode_with_initials_rule(env, 19)
+    }
+}
+
+/// The first version with approvals (a slot's `action`, the record kind `approved`) and slots
+/// for a group (`allowed_emails`).
+pub const APPROVAL_FROM: u32 = 19;
+
+/// Whether `env` holds a member or a value of version 19.
+fn holds_approval_terms(env: &Envelope) -> bool {
+    use crate::model::{AuditAction, RecordKind, SignerStatus, SlotAction};
+    env.signers.iter().any(|s| {
+        s.action != SlotAction::Sign
+            || s.status == SignerStatus::Approved
+            || s.identity_policy.allowed_emails.is_some()
+    }) || env
+        .signatures
+        .iter()
+        .any(|r| r.kind == RecordKind::Approved)
+        || env
+            .audit_log
+            .iter()
+            .any(|e| e.action == AuditAction::Approved)
+}
+
+/// Versions before 19 have neither: a document whose slot names an `action` (even `sign`) or a
+/// list of allowed addresses, or that holds an approval, is not of its version.
+fn refuse_approval_terms(bytes: &[u8], env: &Envelope) -> Result<()> {
+    if env.schema_version >= APPROVAL_FROM {
+        return Ok(());
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| invalid(env.schema_version, e.to_string()))?;
+    let names_an_action = value
+        .get("signers")
+        .and_then(|s| s.as_array())
+        .is_some_and(|a| a.iter().any(|s| s.get("action").is_some()));
+    if names_an_action || holds_approval_terms(env) {
+        return Err(invalid(
+            env.schema_version,
+            "a slot has an 'action' or 'allowed_emails', or it holds an approval, which only \
+             version 19 and later have"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The first version with payment fields.
+pub const PAYMENT_FROM: u32 = 18;
+
+/// Whether `env` holds a member of version 18's payment fields.
+fn holds_payment_terms(env: &Envelope) -> bool {
+    env.fields
+        .iter()
+        .any(|f| f.field_type == crate::model::FieldType::Payment || f.payment.is_some())
+}
+
+/// Versions before 18 have no payment fields: a document with one is not of its version.
+fn refuse_payment_terms(env: &Envelope) -> Result<()> {
+    if env.schema_version < PAYMENT_FROM && holds_payment_terms(env) {
+        return Err(invalid(
+            env.schema_version,
+            "it has a payment field, which only version 18 and later have".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The first version with phone codes (a slot's `phone_commitment` and `phone_hint`, a record's
@@ -1143,6 +1263,7 @@ mod tests {
             handle: "s@example.test".into(),
             role: "signer".into(),
             order: 1,
+            action: Default::default(),
             status: crate::model::SignerStatus::Pending,
             identity_policy: policy,
             public_key: None,
@@ -1519,6 +1640,55 @@ mod tests {
                 assert!(err.contains("phone"), "v{v}: {err}");
                 let err = decode_envelope(j.to_string().as_bytes()).unwrap_err();
                 assert!(err.to_string().contains("version 17"), "v{v}: {err}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_version_18_holds_payment_fields() {
+        let field: crate::model::Field = serde_json::from_value(serde_json::json!({
+            "id": "pay", "field_type": "payment", "page": 0, "assigned_signer": "s1",
+            "rect": {"x": 0.0, "y": 0.0, "w": 220.0, "h": 44.0}, "required": true,
+            "payment": {
+                "processor": "stripe", "account": "acct_1", "payee": "Harbor Design Co.",
+                "payee_country": "US", "contact": "billing@harbor.example", "currency": "USD",
+                "lines": [{"label": "Deposit", "amount": "250.00"}], "max": 50000,
+                "timing": "completion",
+            },
+        }))
+        .unwrap();
+        let mut env = blank(18);
+        env.fields.push(field.clone());
+        let bytes = encode_envelope(&env).unwrap();
+        assert_eq!(decode_envelope(&bytes).unwrap(), env);
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        // Members that say nothing are left out.
+        let terms = json["fields"][0]["payment"].as_object().unwrap();
+        for absent in ["tax_included", "balance", "refund_terms", "test"] {
+            assert!(!terms.contains_key(absent), "{absent}");
+        }
+        // An unknown member of the terms is refused, not dropped.
+        let mut more = json.clone();
+        more["fields"][0]["payment"]["fee"] = "1.00".into();
+        assert!(decode_envelope(more.to_string().as_bytes()).is_err());
+        // An older version has neither the field type nor the terms.
+        for v in [13, 14, 15, 16, 17] {
+            for whole in [true, false] {
+                let mut f = field.clone();
+                let mut j = serde_json::from_slice::<serde_json::Value>(
+                    &encode_envelope(&blank(v)).unwrap(),
+                )
+                .unwrap();
+                if !whole {
+                    f.field_type = crate::model::FieldType::Text;
+                }
+                j["fields"] = serde_json::json!([f]);
+                let mut old = blank(v);
+                old.fields.push(f);
+                let err = encode_envelope(&old).unwrap_err().to_string();
+                assert!(err.contains("payment"), "v{v}: {err}");
+                let err = decode_envelope(j.to_string().as_bytes()).unwrap_err();
+                assert!(err.to_string().contains("version 18"), "v{v}: {err}");
             }
         }
     }

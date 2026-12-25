@@ -286,6 +286,7 @@ fn an_unverified_email_can_neither_prepare_nor_sign() {
         handle: String::new(),
         role: String::new(),
         order: 1,
+        action: Default::default(),
         identity_policy: IdentityPolicy::default(), // pins nothing
     };
 
@@ -378,6 +379,7 @@ fn a_work_account_needs_a_tenant_verified_email() {
             handle: String::new(),
             role: String::new(),
             order: 1,
+            action: Default::default(),
             identity_policy: IdentityPolicy {
                 allowed_issuers: vec![TEMPLATE.into()],
                 ..Default::default()

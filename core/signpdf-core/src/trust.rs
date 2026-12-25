@@ -652,13 +652,21 @@ impl TrustStore {
     /// is an account provider when it is a well-known one ([`builtin_issuer_kind`]) and an
     /// email-code provider otherwise.
     pub fn issuer_kind(&self, iss: &str, tid: Option<&str>) -> IssuerKind {
+        self.known_issuer_kind(iss, tid)
+            .unwrap_or(IssuerKind::EmailCode)
+    }
+
+    /// The kind an entry of this store states for `iss` (the one that shows least), or the one
+    /// this build knows; `None` for an issuer nothing is known about, which then counts as an
+    /// email-code provider ([`TrustStore::issuer_kind`]) without being described as one
+    /// ([`crate::oidc::ShownBy::NotSpecified`]).
+    pub fn known_issuer_kind(&self, iss: &str, tid: Option<&str>) -> Option<IssuerKind> {
         self.issuers
             .iter()
             .filter(|t| issuer_matches(&t.issuer, iss, tid))
             .filter_map(|t| t.kind)
             .min()
             .or_else(|| builtin_issuer_kind(iss, tid))
-            .unwrap_or(IssuerKind::EmailCode)
     }
 
     /// A sign-in with `iss` comes from a test anchor ([`TrustStore::test_issuers`]).

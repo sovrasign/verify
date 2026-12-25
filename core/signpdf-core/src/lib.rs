@@ -41,6 +41,7 @@
 
 pub mod algorithms;
 pub mod attachments;
+pub mod attestation;
 pub mod certificate;
 pub mod conditions;
 pub mod container;
@@ -68,6 +69,7 @@ pub mod oidc;
 pub mod opening;
 pub mod pades;
 pub mod pattern;
+pub mod payment;
 pub mod phone;
 mod placement;
 pub mod schema;
@@ -107,8 +109,8 @@ pub use form::{
     FieldRuleError, FormSummary, HiddenField, Prefill, PrefilledField, TestKind, Visibility,
 };
 pub use formats::{
-    check_length, find_card_number, find_card_number_in_json, FieldCheck, Format, FormatError,
-    LengthRule, ValueFormat, ValueFormatKind,
+    check_length, find_card_number, find_card_number_in_json, refuse_card_number, FieldCheck,
+    Format, FormatError, LengthRule, ValueFormat, ValueFormatKind,
 };
 pub use formula::{
     check_formula_fields, compute_formula_fields, Formula, FormulaError, FormulaFieldError,
@@ -118,6 +120,11 @@ pub use increment::{check_increment, increment_after, Head};
 pub use messages::{Finding, MessageCode, Severity};
 pub use numbers::{NumberFormat, NumberStyle, MAX_NUMBER_DECIMALS};
 pub use pattern::{Pattern, PatternError};
+pub use payment::{
+    CardBrand, CheckedPayment, Due, DueStatus, Hold, LineDue, PaymentClaims, PaymentError,
+    PaymentLine, PaymentStatus, PaymentSummary, PaymentTerms, PaymentValue, Wallet,
+    ATTESTS_PAYMENT, PAYMENT_ATTESTATION_TYP,
+};
 // A signer's drawing: pen strokes or a typed signature's filled paths, and (feature `typed`) the
 // glyph outlines of a typed name.
 #[cfg(feature = "typed")]
@@ -132,7 +139,7 @@ pub use documents::{
 pub use model::{
     AuditAction, AuditEntry, Envelope, EnvelopeDocument, EsignConsent, Field, FieldRules,
     FieldType, IdStamp, Policy, RecordKind, Rect, SignatureRecord, Signer, SignerStatus,
-    SigningOrder, StampColor, TimestampPolicy,
+    SigningOrder, SlotAction, StampColor, TimestampPolicy,
 };
 pub use oidc::{
     compute_nonce, peek_issuer, verify_id_token, Assessment, Basis, IdentityPolicy, IssuerKind,
@@ -213,8 +220,12 @@ pub use workflow::{
 /// answers, and a `prefill` value the preparer filled in, locked unless the signer may change it;
 /// v17 adds phone codes ([`phone`]): a slot's
 /// `phone_commitment` and `phone_hint`, and a record's `attestations`, which the verifier checks
-/// against its trust store's attesting issuers. See [`schema`] for the versions this build reads.
-pub const SCHEMA_VERSION: u32 = 17;
+/// against its trust store's attesting issuers; v18 adds payment fields ([`payment`]): sealed
+/// terms, a total computed from the signer's answers, and the payment attestation that confirms
+/// it; v19 adds approvals (a slot's `action`, [`model::SlotAction`], and the record kind
+/// `approved`) and slots that any one address of a list may fill
+/// ([`oidc::IdentityPolicy::allowed_emails`]). See [`schema`] for the versions this build reads.
+pub const SCHEMA_VERSION: u32 = 19;
 
 /// The version `prepare` writes for a test document without smart fields: 15, as before smart
 /// fields, so that such documents keep the version a verifier of version 15 reads.
@@ -226,7 +237,9 @@ pub const TEST_SCHEMA_VERSION: u32 = 15;
 /// which such a verifier refuses, so it never shows a test document as valid; and only a document
 /// with smart fields ([`form`]) as [`schema::SMART_FIELDS_FROM`] (16), which verifiers of 14 and
 /// 15 refuse, so none of them passes a document whose rules it cannot check; and only a document
-/// with a slot that requires a phone code as [`SCHEMA_VERSION`] (17, [`schema::PHONE_FROM`]).
+/// with a slot that requires a phone code as [`schema::PHONE_FROM`] (17); and only a document with
+/// a payment field as [`schema::PAYMENT_FROM`] (18); and only a document with a slot that approves
+/// or a slot's list of allowed addresses as [`SCHEMA_VERSION`] (19, [`schema::APPROVAL_FROM`]).
 pub const LIVE_SCHEMA_VERSION: u32 = 14;
 
 const _: () = assert!(LIVE_SCHEMA_VERSION < TEST_SCHEMA_VERSION);
