@@ -1,9 +1,9 @@
 # SignPDF envelope format
 
 **Status:** experimental until the first hosted release (§13.1); open items in §14.
-**Envelope schema version:** 17 (the newest this specification describes).
+**Envelope schema version:** 19 (the newest this specification describes).
 **Oldest supported version:** 3.
-**Specification revision:** 17.0 (2026-12-15).
+**Specification revision:** 19.0 (2026-12-23).
 **Licence:** this text is licensed under CC BY 4.0 (`LICENSES/CC-BY-4.0.txt`); the test vectors
 it refers to are CC0 (`LICENSES/CC0-1.0.txt`).
 **Copyright:** 2026 Sovrasign LLC and contributors.
@@ -163,9 +163,11 @@ timestamp; their record's `signed_prefix_len` then includes it.
 
 ## 4. The envelope
 
-### 4.1 Members (schema version 17)
+### 4.1 Members (schema version 19)
 
-Version 17 has the members of version 16, with the slot policy's `phone_commitment` and
+Version 19 has the members of version 18, with the slots' `action`, the status and record kind
+`approved`, and the slot policy's `allowed_emails` (§4.12, §5.3). Version 18 has the members of version 17, with payment fields (§4.11) and the payment
+attestations of §5.6 in the records' `attestations`. Version 17 has the members of version 16, with the slot policy's `phone_commitment` and
 `phone_hint` (§5.3) and the records' `attestations` (§5.5, §6.1). Version 16 has the members of version 15,
 with the fields' `name`, `condition` and `prefill` (§4.10). Version 15 has the members of version 14, with `test` (§4.9). Version 14 has the members of version 13, with the prepared `opening` terms, the slot policy's
 `pin` and `confirm_at_signing` (§5.3) and the records' `binding` (§5.4, §6.1). Version 13 has the members of version 12, with attachment fields (§4.4, §7.3). Version 12 has the members of version 11, with the initials rule `signer-v1` and the signature
@@ -215,9 +217,10 @@ unchanged (`terms_changed`).
 | Member | Meaning |
 | --- | --- |
 | `id` | unique among slots, non-empty |
-| `name`, `handle`, `role` | display text from the preparer (`handle` is usually an email); never evidence of who signed. In versions 9 to 11, `name` is also what the initials stamps are derived from; from version 12 it only gives the letters a host offers the signer to start from (§4.6) |
+| `action` | from version 19, OPTIONAL: `approve` when the slot approves instead of signing (§4.12); absent means `sign`, and a writer omits it then |
+| `name`, `handle`, `role` | display text from the preparer (`handle` is usually an email); never evidence of who signed. In versions 9 to 11, `name` is also what the initials stamps are derived from; from version 12 it only gives the letters a host offers the signer to start from (§4.6). In a slot with `allowed_emails` (§5.3), `name` is the group's |
 | `order` | 1-based; with `sequential`, every pending slot sharing the lowest `order` may act |
-| `status` | `pending`, `signed` or `declined` |
+| `status` | `pending`, `signed`, `declined` or, from version 19, `approved` (§4.12) |
 | `identity_policy` | §5.3 |
 | `public_key`, `fingerprint` | set when the slot is filled: the signer's ephemeral key and its fingerprint (§6.1) |
 
@@ -227,10 +230,11 @@ A field has `id`, `field_type`, `page` (0-based), `rect` (`x`, `y`, `w`, `h` in 
 origin bottom-left), `assigned_signer` (a slot `id`), `required`, and OPTIONAL `value`,
 `label`, `group`, `options`, `date_format`, `signing_date` (omitted when false),
 `number_format` and, from version 8, `value_format`, `length`, `check_message` and `formula`,
-and from version 16, `name`, `condition` and `prefill` (§4.10).
+and from version 16, `name`, `condition` and `prefill` (§4.10), and from version 18, `payment`
+(§4.11).
 `field_type` is one of `signature`, `initials`, `date`, `text`, `multiline`, `checkbox`, `radio`,
-`dropdown`, from version 7, `number`, from version 8, `formula` and, from version 13,
-`attachment`.
+`dropdown`, from version 7, `number`, from version 8, `formula`, from version 13,
+`attachment` and, from version 18, `payment`.
 
 - A field's `value` is written only by the revision of its assigned signer, once, and only for
   that signer's empty fields (`field_tampered`). A decline fills none.
@@ -286,10 +290,12 @@ and from version 16, `name`, `condition` and `prefill` (§4.10).
   `number_format.decimals`, stored canonically and drawn like a `number`. The verifier computes
   every formula of the signer's revision again and rejects a value that differs
   (`formula_mismatch`).
+- `payment`, from version 18: a card payment the signer makes when they sign (§4.11).
 - `signature` and `initials`: a signer's first signature field (their *primary* one: their
   first `signature` field, else their first `initials` field) is backed by their signature
   record and keeps no value; further ones get an engine-drawn stamp. A further `signature` field
-  holds `<verified email> - Sig <first 8 hex digits of the signing key's fingerprint>`; a
+  holds `<verified email> - Sig <first 8 hex digits of the signing key's fingerprint>` (an
+  approver's: `Approved by <verified email> - <the same 8 digits>`); a
   further `initials` field holds the letters of the envelope's initials rule (§4.6). The
   verifier derives both again and rejects any other value (`stamp_mismatch`).
 
@@ -422,6 +428,8 @@ thin grey baseline, and one small grey row under it reads `Sig <code> · <time> 
 When that row would be smaller than 5 pt, the email goes on its own row above the `Sig` line,
 cut in the middle with `…` when it does not fit. The exact drawing is the reference
 implementation's (`pades.rs`, `hero_box`), and the verifier compares it byte for byte (§7.3).
+An approver's box (§4.12) never holds a drawing, and says `Approved by <verified email>` where a
+signer's has the email, and `Code <code>` where a signer's has `Sig <code>`.
 
 ### 4.9 Test documents (`test`, version 15 and later)
 
@@ -505,6 +513,130 @@ different value is refused, `prefill_locked`), an editable one unless the signer
 The verifier rejects a signed revision in which a field that shows does not hold its locked
 value, or a radio group whose locked option is not the only one selected (`prefill_changed`).
 
+### 4.11 Payments (`payment`, version 18 and later)
+
+A `payment` field states, before anyone signs, what its signer pays and to whom, and holds, once
+they have signed, the record of the card hold made for it and the words they agreed to. A writer
+uses version 18 only when an envelope has such a field; versions before 18 refuse one. The
+document never says that anything was *paid*: the charge, and any refund, happen after signing and
+are not in the file, and a verifier MUST NOT say otherwise.
+
+**The terms** are the field's REQUIRED member `payment`, refused on every other field type. They are
+prepared terms (§4.2):
+
+| Member | Rule |
+| --- | --- |
+| `processor` | `stripe`, and no other value |
+| `account` | the account charged for: `acct_` and 1 to 64 ASCII letters or digits |
+| `payee` | who is paid: 1 to 100 characters |
+| `payee_country` | two capital letters (ISO 3166-1 alpha-2) |
+| `contact` | an email address for questions about the payment, at most 254 characters |
+| `currency` | an ISO 4217 code of the engine's table whose minor unit has 0 or 2 decimal places |
+| `lines` | 1 to 20 lines `{label, amount?, formula?}`: a `label` of 1 to 120 characters and exactly one of `amount`, a canonical decimal with the currency's decimal places (negative for a discount), and `formula`, `{expr, map}` as a `formula` field's (§4.4) and under the same rules on the fields it may read, for the field's signer |
+| `max` | the most the payment may come to, in the currency's main unit: an integer from 1 to 1 000 000 |
+| `timing` | when the card is charged: `completion` (when every signer has signed) or `signature` |
+| `tax_included` | OPTIONAL boolean, omitted when false |
+| `balance` | OPTIONAL: one line, as in `lines`, that is stated and never collected here |
+| `refund_terms` | OPTIONAL: 1 to 500 characters |
+| `test` | OPTIONAL boolean, omitted when false: a test payment, in which no money moves |
+
+Texts are not blank and hold no control or bidirectional-control characters (`refund_terms` MAY have
+line breaks) and no payment card number: 13 to 19 digits, single spaces or hyphens allowed between
+them, that start as a card brand's numbers do and whose Luhn check digit is right (the reference
+`find_card_number`). The same goes for the field's `name` and `label`. The field
+MAY have a `name`, a `label` and a `condition`; it takes no `prefill`, `group`, `options`, format,
+`length` or `check_message`. No condition or formula reads a payment field. A signer has at most
+one, all the payment fields of an envelope have one `currency`, and the field's slot can pay: in
+version 18, its `role` is not `approver` or `cc` (in any case); from version 19 only its `action`
+decides, and it is not `approve` (§4.12). In a test document (§4.9)
+every payment is a `test` one. Lines that all have an `amount` MUST NOT add up to less than zero or
+more than `max`. Terms that break a rule are refused when a document is prepared, and make revision
+0 invalid (`payment_terms_invalid`).
+
+**The amount due.** From the values of the signer's revision, each formula line is computed exactly
+(§4.4, without rounding), the lines are added, and the sum is rounded once, half up, to the
+currency's decimal places. A negative total, one above `max`, or a formula that cannot be computed
+is not an amount: no such revision can be signed, and one that claims to be is invalid
+(`payment_amount_mismatch`). The balance is computed the same way, and is at least zero and at most
+1 000 000. The amounts shown for single lines are each rounded for display only, so they may differ
+from the total by a rounding.
+
+**The value** is canonical JSON: the members below, in this order, no spaces, strings escaped as
+the reference `payment.rs` writes them (only `"`, `\` and line breaks are escaped, as `\"`, `\\`
+and `\n`). Any other text for the same record is invalid, as is a member this table does not
+have (`payment_value_invalid`).
+
+| Member | Rule |
+| --- | --- |
+| `v` | `1` |
+| `status` | `held`: the card is held for the amount; `none`: the total is zero; `skipped`: something is due, the field is not `required` and the signer did not pay |
+| `amount`, `currency` | the amount due and its currency, exactly (`payment_amount_mismatch`) |
+| `reference` | the processor's reference: `pi_` and 1 to 128 ASCII letters, digits or `_` |
+| `brand` | `visa`, `mastercard`, `amex`, `discover`, `diners`, `jcb`, `unionpay` or `other` |
+| `last4` | the card's last four digits |
+| `wallet` | OPTIONAL: `apple_pay` or `google_pay` |
+| `at` | when the hold was confirmed: `YYYY-MM-DDTHH:MM:SSZ` |
+| `keep_card` | boolean: whether the payer ticked the box that lets the card be kept |
+| `text`, `lang` | the id (1 to 64 ASCII letters, digits, `-`, `_` or `.`) and language (1 to 35 ASCII letters, digits or `-`) of the words the payer agreed to |
+| `statement` | those words: 1 to 2000 characters, under the rules for texts above, line breaks allowed |
+
+`reference` to `statement` are present exactly when `status` is `held`. A signed slot's payment field
+that its condition does not hide MUST have a value (`payment_missing`), which MUST be `none` when
+nothing is due and MUST NOT be when something is; `skipped` where a payment is `required` is
+`payment_missing`, and any other status that does not fit the amount is `payment_unexpected`. A
+hidden payment field has no value (§4.10), and a decline fills none.
+
+**What is drawn** is two lines of text, in English whatever the languages of the signers: the
+currency code and the amount, followed by ` · TEST, not a real payment` for a test payment; then
+`hold recorded · Visa •••• 4242 · 2026-12-22` (brand, last four digits, date of `at`),
+`no payment due` or `not paid`. Each line has half of the box, with a font size of its own. The page
+never says that a hold was confirmed: the signer writes the value it is drawn from.
+
+**What a reader is told.** Whoever fills the slot writes the value, so on its own a hold is only
+*recorded at signing, not checked with the payment processor* (warning `payment_not_confirmed`). It
+is confirmed by a payment attestation that counts (§5.6). A payment adds nothing to a signer's
+identity or level. Every test payment is reported (warning `payment_test`).
+
+Writers refuse, in every version, a `text` or `multiline` value that holds a payment card number
+(`value_card_number`), from the signer or from the sender. It is not a rule of the format: a
+verifier never applies it.
+
+### 4.12 Approvals and groups (`action`, `allowed_emails`, version 19 and later)
+
+A writer uses version 19 only when a slot has one of these two members; every other document keeps
+the version it would have had. Versions before 19 refuse both, and the kind and status `approved`.
+
+**Approvals.** A slot whose `action` is `approve` is an *approver's*: the person agrees to the
+document and does not sign it. `action` is a prepared term (§4.2), so what a slot does is fixed
+before anyone acts. From version 19 only `action` decides it; `role` is display text.
+
+- An approver's revision has all that a signer's has: a PAdES signature by an ephemeral key, a token
+  bound to it (§5), a record, an audit entry, its place in the order. Its record's `kind`, its audit
+  entry's `action` and its slot's `status` are `approved`.
+- A slot is completed only by its own action: the verifier rejects an approval in a signer's slot and
+  a signature in an approver's (`slot_action_mismatch`). Either may be declined.
+- At least one slot of an envelope MUST sign.
+- An approver needs no `signature` field, and nothing is drawn without one. In one, the engine writes
+  who approved (§4.4, §4.8); the record has no `drawing` and no `initials`. An approver MUST NOT have
+  an `initials` or a `payment` field. The other field types follow the rules of any slot.
+- The PDF signature's `/Reason` is `Approved`, or `Approved: ` and the reason the approver gave.
+- A verifier, and anything that reports on the document, MUST say that the person *approved*, and
+  MUST NOT say that they signed.
+
+**Groups.** A slot whose policy has `allowed_emails` (§5.3) stands for a group: any one of the listed
+people completes it, and the slot is then filled, as any other. Its `name` is the group's: 1 to 120
+characters, not blank, without control or bidirectional-control characters, and without invisible
+ones such as a zero-width space; the joiners, variation selectors and fillers a script needs are
+allowed, beside at least one character that shows. A report says who acted
+(the verified email, as for any slot) and for which group (`group`). The whole list is in the
+document: everyone who has the file can read it.
+
+One person may act in two slots, for example their own and a group's: the document stays valid,
+because a slot asks for one of the listed people and not for a different one each time. The verifier
+says so when at least one of the slots is a group's (warning `same_person_two_slots`). Two records are
+by one person when their verified emails are equal (§5.3) or their `idp_issuer` and `idp_subject` are.
+A refusal completes nothing, so a `declined` record is not counted.
+
 ## 5. Identity binding
 
 ### 5.1 Keys and fingerprints
@@ -557,6 +689,15 @@ other combination. A writer uses version 17 only when a slot requires `phone`, s
 of older versions refuse such a document (§13.2) instead of passing a slot they cannot check.
 An older version holding either member, or a record's `attestations`, is refused as malformed.
 
+From version 19 a policy MAY carry `allowed_emails`, an array of 1 to 50 addresses: the verified
+email MUST equal one of them, compared as `required_email` is (ASCII letters in any case, nothing
+else is folded). Each entry is `local@domain` of at most 254 bytes without spaces, control
+characters or invisible ones (a joiner included), and no two are equal under that comparison. With `required_domain`, every entry MUST be
+in that domain. The list replaces the rules that name one person: a policy that has it MUST NOT have
+`required_email`, `required_subject`, `pin`, `phone_commitment`, `phone_hint` or the method `phone`
+(one number cannot belong to a group). Every other rule still holds for the person who acts. The
+preparer and the verifier check these rules, an empty array included (`preparer_revision_invalid`).
+
 ### 5.4 Confirmed at opening (`opening-v1`, version 14)
 
 From version 14 a signer revision is bound to its signer in one of two modes, named by the
@@ -598,8 +739,9 @@ document with its trust list and verdict is in `spec/vectors/opening-v1-e2e/`.
 `intent_sha256` is SHA-256 of `lp("signpdf-intent-v1") ‖ lp(tenant) ‖ lp(envelope_id) ‖
 lp(signer_id) ‖ lp(action) ‖ lp(base digest, 32 bytes) ‖ u32(n) ‖ n × (lp(field id) ‖ lp(value))
 ‖ u32(m) ‖ m × (lp(field id) ‖ lp(displayed name) ‖ lp(file SHA-256, 32 bytes)) ‖
-lp(appearance digest) ‖ lp(decline reason)`, where `action` is `decline`, `approve` (a slot whose
-`role` is exactly `approver`) or `sign`; the values are the signer's fields that hold a value,
+lp(appearance digest) ‖ lp(decline reason)`, where `action` is `decline`, `approve` or `sign`
+(from version 19, the slot's `action`, §4.12; before, `approve` for a slot whose `role` is exactly
+`approver`); the values are the signer's fields that hold a value,
 in envelope order, except signature, initials and attachment fields; the attachments are the
 files of the signer's attachment fields, in the order their values list them; and the
 appearance digest is SHA-256 of `lp("signpdf-appearance-v1") ‖ lp(canonical JSON of the
@@ -697,6 +839,37 @@ attesting issuer's key: a verifier cannot check the number, only that the issuer
 code sent to the number behind the commitment, which only the service that holds the salt can
 reveal.
 
+### 5.6 Payment attestations (version 18)
+
+A **payment attestation** is the statement of a signing service's identity provider that the payment
+processor reported the hold a payment field records (§4.11). It is made as a phone attestation is:
+the same header (with `typ` `signpdf-payment+jwt`), `iss`, `aud`, `iat`, `exp`, `nonce` and `jti`
+(§5.5), and these claims, all REQUIRED:
+
+| Claim | Value |
+| --- | --- |
+| `envelope`, `field` | the `envelope_id` and the payment field's `id` |
+| `processor`, `account` | as in the field's terms |
+| `reference`, `status`, `amount`, `currency` | as in the field's value; `status` is `held` |
+| `value` | SHA-256 (lower-case hexadecimal) of the field's whole value, so that the brand, the last four digits, the time, the answer about keeping the card and the agreed words are attested too |
+| `test` | boolean, always written: whether the terms say `test` |
+
+It counts only when points 1 to 3 of §5.5 hold, with `payment` in place of `phone` in `attests`, this
+`typ`, and no `channel`; and every claim above equals what the envelope of that revision gives. A
+phone attestation never counts as a payment attestation, nor the reverse: the `typ` and the
+capability are checked first.
+
+From version 18 a record's `attestations` holds at most one phone attestation and one payment
+attestation, the phone one first; one that is out of place, a repeated one, and one of an unknown
+`typ` do not count. Version 17 has phone attestations only. A writer refuses a payment attestation
+whose `nonce` is not its ID token's or whose claims are not those of the value it writes.
+
+When it counts, the report names its issuer with the payment (`confirmed_by`). When one is there and
+does not count, the warning `payment_attestation_invalid` says why, and the hold is reported as not
+confirmed (`payment_not_confirmed`). Neither changes whether the document is valid. The trust rests
+on the attesting issuer's key: a verifier cannot ask the processor, and the statement is about the
+moment of signing only.
+
 ## 6. Signature records and the audit log
 
 ### 6.1 Signature records
@@ -705,7 +878,7 @@ Each signer revision appends one record:
 
 | Member | Meaning |
 | --- | --- |
-| `kind` | `signed` or `declined` |
+| `kind` | `signed`, `declined` or, from version 19, `approved` (§4.12) |
 | `signer_id` | the slot it fills |
 | `fingerprint`, `public_key` | the revision's ephemeral key (§5.1) |
 | `algorithm` | `ECDSA_P256_SHA256` |
@@ -720,7 +893,7 @@ Each signer revision appends one record:
 | `drawing` | from version 6, OPTIONAL: `{"kind": "drawn", "strokes": …}` or `{"kind": "typed", "paths": …}`, what the box shows beside the caption (§7.3) |
 | `binding` | from version 14, OPTIONAL: how the token is bound to the revision (§5.4); absent means `document` |
 | `initials` | from version 12: the initials the signer chose (`signer-v1`, §4.6), present exactly when the revision signs and the signer has a further `initials` field; absent before version 12 |
-| `attestations` | from version 17, OPTIONAL: array of compact JWS strings, the phone attestations of §5.5; omitted when empty |
+| `attestations` | from version 17, OPTIONAL: array of compact JWS strings, the phone attestations of §5.5 and, from version 18, the payment attestations of §5.6; omitted when empty |
 
 The record payload, signed by the ephemeral key, is the UTF-8 string:
 
@@ -738,7 +911,7 @@ The record's key MUST be the key of the PAdES signature that ends its revision, 
 ### 6.2 The audit log
 
 The log is append-only: each revision adds exactly one entry (the preparer's `prepared`, a
-signer's `signed` or `declined`) and MUST NOT change earlier ones (`audit_log_rewritten`). An
+signer's `signed`, `approved` or `declined`) and MUST NOT change earlier ones (`audit_log_rewritten`). An
 entry has `seq`, `action`, `actor_fingerprint`, `actor_name`, `at`, `details`, `prev_hash`,
 `entry_hash`, `signature` and OPTIONAL `esign_consent`.
 
@@ -772,7 +945,8 @@ least one slot; slot `id`s non-empty and unique, `order` 1 or more, no `public_k
 and within its visible area, with no `value`; field settings that suit the field's type (§4.4);
 each radio group held by one slot with one `required` setting and at least two distinctly
 labelled options; formulas that read only number inputs of the same or an earlier signer,
-without loops; a usable `service_link` and `verify_at`. A preparer also refuses an expiry
+without loops; a usable `service_link` and `verify_at`; the rules of §4.12 and of
+`allowed_emails` (§5.3). A preparer also refuses an expiry
 already past and an identity policy it cannot fill; a verifier does not re-check those.
 
 ### 7.2 Signer revisions
@@ -781,12 +955,14 @@ Each later signed revision MUST be exactly one participant's action, replayed ag
 envelope of the revision before it:
 
 1. the prepared terms are unchanged (§4.2);
-2. exactly one pending slot became `signed` or `declined`, bound to this revision's key;
+2. exactly one pending slot became `signed`, `approved` or `declined`, bound to this revision's
+   key, and the record's `kind` is the slot's own action or a decline (`slot_action_mismatch`);
 3. exactly one record and one audit entry were appended; earlier ones are unchanged; the
    record's `idp_issuer`, `idp_subject` and `idp_email` are the verified token's `iss`, `sub`
    and `email`, and the entry's `actor_name` is that email and its `details` the reference
    writer's sentence (`<email> signed (revision <n>); verified as <email> via <iss>`, or
-   `<email> declined to sign[ (<reason>)]; verified as <email> via <iss>`);
+   `<email> declined to sign[ (<reason>)]; verified as <email> via <iss>`; in an approver's slot
+   `approved (revision <n>)` and `declined to approve`);
 4. only that signer's empty fields were filled (§4.4);
 5. the record's `signed_prefix_len` is the length of the previous revision, and `doc_digest`
    its SHA-256 (`unsigned_insertion` otherwise: something was slipped in between signatures);
@@ -850,7 +1026,7 @@ revision. Older versions keep the rules above.
 
 ### 7.4 Envelope state
 
-An envelope is **complete** when every slot is `signed`, and **declined** (void) when any slot
+An envelope is **complete** when every slot is `signed` or, for an approver, `approved`, and **declined** (void) when any slot
 is `declined`; no revision may follow a decline. An envelope keeps its `schema_version` for
 life (§13.1).
 
@@ -898,7 +1074,7 @@ A trust store is a JSON object:
 
 | Member | Meaning |
 | --- | --- |
-| `issuers` | array of `{issuer, name, jwks_uri?, keys, audiences, requires_trusted_time?, kind?, attests?}`; `keys` are JWKs (RFC 7517) that MAY carry `not_before`, `not_after`, `distrusted_after` (RFC 3339) and the informational `first_seen`, `last_seen`; `audiences` are the applications (`aud`) accepted for the issuer, an empty list accepting none; `kind` is `email-code`, `account` or `organization`; `attests` lists what else the issuer is trusted to attest with those keys and audiences, today only `phone` (§5.5), absent meaning nothing; merging two stores keeps what either lists |
+| `issuers` | array of `{issuer, name, jwks_uri?, keys, audiences, requires_trusted_time?, kind?, attests?}`; `keys` are JWKs (RFC 7517) that MAY carry `not_before`, `not_after`, `distrusted_after` (RFC 3339) and the informational `first_seen`, `last_seen`; `audiences` are the applications (`aud`) accepted for the issuer, an empty list accepting none; `kind` is `email-code`, `account` or `organization`; `attests` lists what else the issuer is trusted to attest with those keys and audiences, `phone` (§5.5) and `payment` (§5.6), absent meaning nothing; merging two stores keeps what either lists |
 | `test_issuers` | OPTIONAL array of the same shape: the **test issuers** (below); only `issuer` is read |
 | `tsa_anchors` | array of base64 DER certificates: the roots of trusted time-stamp authorities |
 | `tsa_distrusted` | OPTIONAL array of `{cert_sha256, distrusted_after, name?}`: a timestamp whose chain holds the certificate with that SHA-256 (hex of its DER) and whose `genTime` is at or after `distrusted_after` (RFC 3339) is **not trusted** (warning `tsa_distrusted`); earlier ones still are. A chain certificate matches when its DER, or its other valid encoding (an ECDSA signature `(r, s)` as `(r, n - s)`), has that SHA-256; a certificate whose outer `signatureAlgorithm` differs from `tbsCertificate.signature` is refused. Merging two stores keeps the earlier time |
@@ -981,7 +1157,7 @@ never crash, and bound its memory and recursion.
 The reference report (`VerificationReport`, JSON) has the verdicts `valid`, `integrity_ok`,
 `identities_trusted`, `trusted_time_pending`; `document_sha256`, `original_len`; `complete`,
 `declined`, `audit_ok`, `order_ok`; `preparer` and `signatures` (one status per revision: kind,
-slot, key fingerprint, signing time and its source, `existed_before`, identity, `identity_trust`,
+slot, the slot's `group` (§4.12), key fingerprint, signing time and its source, `existed_before`, identity, `identity_trust`,
 `level`, `basis`); `messages` and `warnings` (English); `findings`; `service_link`;
 `document_timestamps`; `validation_data`; `pades_level` (`B-B`, `B-T`, `B-LT`, `B-LTA`);
 `algorithm_policy`; and the final `envelope`.
@@ -1080,6 +1256,8 @@ experimental version may change in place and its corpus fixtures are then replac
 | 15 | test documents: `test`, the test stamp on every page (§4.9) |
 | 16 | smart fields: the fields' `name`, `condition` (hidden fields keep no value) and `prefill` (§4.10) |
 | 17 | phone codes: the slot policy's `phone_commitment` and `phone_hint` (§5.3), the records' `attestations` and the trust store's `attests` (§5.5, §9.1); written only when a slot requires `phone` |
+| 18 | payments: `payment` fields (§4.11) and payment attestations in the records' `attestations` (§5.6); written only when an envelope has a payment field |
+| 19 | approvals and groups: the slot's `action`, the kind and status `approved`, and the slot policy's `allowed_emails` (§4.12, §5.3); written only when a slot has one of them |
 
 ### 13.2 Unknown versions
 
@@ -1113,7 +1291,7 @@ Before this specification is final:
 Generated from `core/signpdf-core/src/messages.rs` (`CODES`); `tests/format_spec.rs` checks that
 every code there is listed here.
 
-### Findings that make a document invalid (79 codes)
+### Findings that make a document invalid (85 codes)
 
 | Code | English fallback |
 | --- | --- |
@@ -1138,13 +1316,18 @@ every code there is listed here.
 | `preparer_identity_failed` | The preparer's identity could not be verified. |
 | `document_id_stamp_mismatch` | The document ID stamp is not the one the engine draws. |
 | `terms_changed` | The prepared terms (title, documents, signers, fields or policy) were changed. |
-| `signed_after_decline` | A signature was added after the envelope was declined. |
+| `signed_after_decline` | Someone signed or approved after the envelope was declined. |
 | `record_mismatch` | A signer's record was rewritten or does not belong to their signature. |
 | `slot_tampered` | A signer's slot was changed by someone else, or filled twice. |
-| `out_of_order` | A signer signed before their turn. |
+| `out_of_order` | Someone signed or approved before their turn. |
 | `field_tampered` | A field was filled or changed by someone who may not. |
 | `field_value_invalid` | A field holds a value its rules do not allow. |
 | `formula_mismatch` | A formula field does not hold what its formula computes. |
+| `payment_terms_invalid` | The terms of a payment break a rule. |
+| `payment_value_invalid` | The record of a payment is not in the right form. |
+| `payment_amount_mismatch` | The amount of a payment is not what its terms and the answers give. |
+| `payment_missing` | A payment the document requires was not made. |
+| `payment_unexpected` | A payment is recorded although nothing was due, or as nothing due when something was. |
 | `condition_hidden_filled` | A field has a value, but its rule hides it. |
 | `prefill_changed` | A value the sender filled in and locked was changed. |
 | `attachment_mismatch` | A file a signer attached is missing or was changed. |
@@ -1162,7 +1345,7 @@ every code there is listed here.
 | `stamp_mismatch` | A signature or initials stamp does not match the verified signer. |
 | `identity_failed` | A signer's identity could not be verified. |
 | `signing_time_unreadable` | A signing time cannot be read. |
-| `signed_after_expiry` | A signature was made after the envelope expired. |
+| `signed_after_expiry` | Someone signed or approved after the envelope expired. |
 | `algorithm_refused` | A signature relies on an algorithm that is no longer accepted. |
 | `identity_unknown_issuer` | The identity provider that vouched for this person is not trusted by this verifier. |
 | `identity_unknown_key` | The identity provider's key is not one this verifier knows. |
@@ -1198,8 +1381,9 @@ every code there is listed here.
 | `opening_reused` | A confirmation at opening was used for more than one signature. |
 | `test_document` | Test document: not a legal signature. It was signed in a test environment. |
 | `test_stamp_mismatch` | A page has no test stamp, or one that is not the one the engine draws. |
+| `slot_action_mismatch` | Someone approved instead of signing, or signed instead of approving. |
 
-### Warnings (12 codes)
+### Warnings (16 codes)
 
 | Code | English fallback |
 | --- | --- |
@@ -1214,7 +1398,11 @@ every code there is listed here.
 | `consent_after_signature` | A signer's consent to electronic records is dated after their signature. |
 | `timestamp_algorithm` | A timestamp relies on an algorithm the algorithm policy limits. |
 | `tsa_distrusted` | A timestamp comes from a time-stamp authority the trust list distrusts from that time: it is not used as trusted time. |
+| `payment_attestation_invalid` | The confirmation of a payment could not be checked, so it does not count. |
+| `payment_not_confirmed` | A payment was recorded at signing, but not checked with the payment processor. |
+| `payment_test` | A payment in this document is a test: no money moved. |
 | `phone_attestation_invalid` | A signer's phone confirmation cannot be checked, so it does not count. |
+| `same_person_two_slots` | The same person completed two signing or approval steps for this document. At least one was on behalf of a group. |
 
 ### Engine errors (10 codes)
 
@@ -1231,7 +1419,7 @@ every code there is listed here.
 | `unsupported_version` | This document was made by a newer version: update the app or reload the page. |
 | `io` | A file could not be read or written. |
 
-### Refused field values (16 codes)
+### Refused field values (18 codes)
 
 | Code | English fallback |
 | --- | --- |
@@ -1251,6 +1439,8 @@ every code there is listed here.
 | `too_short` | Too short. |
 | `too_long` | Too long. |
 | `pattern_mismatch` | This value does not have the expected form. |
+| `amount_over_maximum` | The amount is above the maximum for this payment. |
+| `value_card_number` | Don't type a card number here. |
 
 ### Formula fields (13 codes)
 
@@ -1289,3 +1479,14 @@ Refused when a document is prepared or signed (severity `refusal`, §4.10).
 | `prefill_value` | The value the sender filled in does not fit the field. |
 | `condition_hidden_value` | An answer was given for a field that its rule hides. |
 | `prefill_locked` | A value the sender filled in cannot be changed. |
+
+### Approvals and groups (4 codes)
+
+Refused when a document is prepared or signed (severity `refusal`, §4.12, §5.3).
+
+| Code | English fallback |
+| --- | --- |
+| `action_mismatch` | This action does not match what the person is asked to do: to sign, or to approve. |
+| `signer_required` | At least one person must sign: approvals alone are not enough. |
+| `approver_field` | An approver cannot have an initials field or a payment field. |
+| `allowed_emails_invalid` | Give the group a name and 1 to 50 different email addresses, and remove any rule that names one person. |

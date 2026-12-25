@@ -1,0 +1,125 @@
+{
+  "issuers": [
+    {
+      "issuer": "https://issuer.test",
+      "name": "SignPDF test issuer (corpus)",
+      "keys": [
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "q8n4m92rLsVouHJrDw34QNv-IhZjzAAyEOqazbJky-c",
+          "y": "hrf3mAs-5yjcR_2fzZRnXxohCs685QVdqcU3riLlgwU"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "mN4pOv2f4tMiPSz7WLJjp3ajpG8bKvsMA7H0_7_GO-E",
+          "y": "pJjLZ3zTRxjuIquw-vz9GBcDIXg_eK8fr7igsCqz9RI"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "tUjaz5eF6a-qq65a-9CstNvRTRqHmB1W6j-1_GpGYPg",
+          "y": "kaWsWaMisH-Ykz1Tlk6DaOs_2xBEHvIHuhWyQzkZc_0"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "cy0Dfi5IHjoXRqTTjezqTFbIdDOMndJhAg3PNGF95IA",
+          "y": "70lOHEpoGf-gIRgd6Xnlcb2gh4UqZ8WKGe2VRExhEUg"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "E1hpHqJW2TBEQ73SYu2pdqk_UDIkxgZaxoMQ7o7oBJM",
+          "y": "fLREU-LAG1zEqSGI4xM5QLJb-Txie-N0zxJ8S0wsn_U"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "mFJXYSZzJQ9pYKNmn8tOG8nfcqipn4FmCBu9y27OhVI",
+          "y": "ED1qUAdlfS8bpXQjaKerg3tKGamqN3r_tdoTEKMRCkQ"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "a-83ja82i-FdrfcunFOpt9JTG_i1WrbumSL29DWFBiM",
+          "y": "wMwBbUri2d4r1S0aPs4710AhO-HA2oufwA47jdPacZo"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "xlPBjv-wu08L4IzzZI2926MmMrKIy5t4YneOko58Jv8",
+          "y": "yHChVjkN6OlHVRnl563PwuOLV884--R6lRfmVREgRa4"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "hYUd3n4KM92GcEr3uCuVvzu9tls_UcYy2nNQYNxA8cc",
+          "y": "3LkXdWABm7rDUJuYluzEPzo7qmgJpa3ArDsKsCQkhoE"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "laUhC2O6yBcQZc9MqH0hSOfiK4nOveLv1ctg9RubdRA",
+          "y": "Cw6wrp13UVqtBwZVjPXedlvCqzmQ8JXzv1NOcVomfgo"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "045eEIXldCl_CTo8mLKu-_QIZsdzxB1Jitu76JugoY4",
+          "y": "bOKgj4F3CZNIx23KPUJBBd0U48ORrCQfvzXLmk9SXrw"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "49dBpJNa5j3GNtp7ShoWp0CyGyfQucmbBGVbE00LAdo",
+          "y": "TTuTFkYfhPyOj9Bj7i0lVv3toAEhFnzZgqkdqcfRh9M"
+        },
+        {
+          "kty": "EC",
+          "kid": "es-test-1",
+          "alg": "ES256",
+          "crv": "P-256",
+          "x": "9I_0rUnF6POitXEnQ0ZWO_FM1ROOKqDZJpVQhgL4RCE",
+          "y": "5ZfM5koTmtc-3MR17lC1gi1kUeh6YMkCHitQDnKVJzY"
+        }
+      ],
+      "audiences": [
+        "signpdf-cli-dev"
+      ],
+      "attests": [
+        "phone",
+        "payment"
+      ]
+    }
+  ],
+  "tsa_anchors": [
+    "MIIBujCCAWCgAwIBAgIBATAKBggqhkjOPQQDAjA0MRYwFAYDVQQKDA1TaWduUERGIFRlc3RzMRowGAYDVQQDDBFTaWduUERGIERlbW8gUm9vdDAeFw0yNjEyMjIxNDQ4MDZaFw0zNjEyMTkxNDQ4MDZaMDQxFjAUBgNVBAoMDVNpZ25QREYgVGVzdHMxGjAYBgNVBAMMEVNpZ25QREYgRGVtbyBSb290MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE9cZJD1Fm9nss1vWBifaM8qpZqnK826tQRZx9OeD7Z0vx+HmpQyhQBI+tTUUBQatuBOgBlXgB3BtSE14G7Hd6+aNjMGEwHQYDVR0OBBYEFM33jUhEauvvteOl3fzWHIz+wkWPMB8GA1UdIwQYMBaAFM33jUhEauvvteOl3fzWHIz+wkWPMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMAoGCCqGSM49BAMCA0gAMEUCIH68Xq5OPhZFmxA7h5Z+saW6octLXEzERDgPSYhcUMJTAiEA7AGxUORmD6DeA/TjM/c+Q8ehH2o521kE6Uu+u0/S0ns="
+  ],
+  "allow_insecure_dev_issuer": false
+}

@@ -25,11 +25,12 @@ use signpdf_core::{
     add_document_timestamp, add_validation_data, combine_documents, completion_certificate,
     convenience_copy_name, embed_signature_timestamp, extract_document, pades_sign,
     pades_verify_all, prepare, revocation_targets, sign_for_timestamp, sign_with,
-    signature_timestamp_digest, typed_signature, verify, AlgorithmPolicy, ConditionMatch,
-    ConditionTest, DateFormat, EsignConsent, Field, FieldCondition, FieldType, FormulaSpec,
-    Identity, IdentityPolicy, InkPaths, IssuerKind, Jwks, LengthRule, Level, Method, NumberFormat,
-    NumberStyle, Policy, Prefill, Rect, SignAppearance, SignPdfError, SigningOrder, SourceDocument,
-    TestKind, TimestampPolicy, TrustStore, ValueFormat, ValueFormatKind, VerificationReport,
+    signature_timestamp_digest, typed_signature, verify, AlgorithmPolicy, CardBrand,
+    ConditionMatch, ConditionTest, DateFormat, EsignConsent, Field, FieldCondition, FieldType,
+    FormulaSpec, Hold, Identity, IdentityPolicy, InkPaths, IssuerKind, Jwks, LengthRule, Level,
+    Method, NumberFormat, NumberStyle, PaymentClaims, PaymentLine, PaymentTerms, Policy, Prefill,
+    Rect, SignAppearance, SignPdfError, SigningOrder, SlotAction, SourceDocument, TestKind,
+    TimestampPolicy, TrustStore, ValueFormat, ValueFormatKind, VerificationReport,
 };
 
 /// Issuer/audience of the bundled test identity provider the reference CLI uses to simulate a
@@ -136,7 +137,7 @@ enum Cmd {
         #[arg(long, default_value = "prepared.pdf")]
         out: PathBuf,
     },
-    /// Sign (or decline) a prepared document; the signer slot is auto-resolved from the
+    /// Sign (or approve, or decline) a prepared document; the slot is auto-resolved from the
     /// federated identity.
     Sign {
         #[arg(long)]
@@ -166,7 +167,11 @@ enum Cmd {
         out: PathBuf,
         #[arg(long)]
         decline: bool,
-        /// Reason shown in the signature (or the decline reason).
+        /// Approve the document, in a slot whose action is `approve`. Such a slot cannot be
+        /// signed, nor a signer's slot approved.
+        #[arg(long, conflicts_with = "decline")]
+        approve: bool,
+        /// Reason shown in the signature or the approval (or the decline reason).
         #[arg(long)]
         reason: Option<String>,
         /// Set a non-signature field value: --set field_id=value (repeatable).
@@ -524,6 +529,14 @@ struct PrepareSpec {
     stamp: Option<signpdf_core::IdStamp>,
 }
 
+/// Reads a list that is there: `null` is no list, and is an error.
+fn present_list<'de, D>(d: D) -> std::result::Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::<String>::deserialize(d).map(Some)
+}
+
 #[derive(Deserialize)]
 struct SignerSpecJson {
     id: String,
@@ -532,10 +545,18 @@ struct SignerSpecJson {
     #[serde(default)]
     role: String,
     order: u32,
+    /// What completes the slot: `sign` (the default) or `approve` (envelope schema 19).
+    #[serde(default)]
+    action: SlotAction,
     /// Exact email the signer must control. Defaults to `handle` when it looks like an email, so
-    /// each slot resolves to a single identity out of the box.
+    /// each slot resolves to a single identity out of the box (unless `allowed_emails` is given).
     #[serde(default)]
     required_email: Option<String>,
+    /// A group: any one of these 1 to 50 addresses may fill the slot, whose `name` is the
+    /// group's (envelope schema 19). `null` is refused, not read as no list: the slot would then be
+    /// open to anyone.
+    #[serde(default, deserialize_with = "present_list")]
+    allowed_emails: Option<Vec<String>>,
     /// Email domain the signer must belong to (enterprise slots).
     #[serde(default)]
     required_domain: Option<String>,
@@ -570,7 +591,7 @@ struct SignerSpecJson {
 impl SignerSpecJson {
     fn identity_policy(&self) -> IdentityPolicy {
         let required_email = self.required_email.clone().or_else(|| {
-            if self.handle.contains('@') {
+            if self.handle.contains('@') && self.allowed_emails.is_none() {
                 Some(self.handle.clone())
             } else {
                 None
@@ -581,6 +602,7 @@ impl SignerSpecJson {
             pin: None,
             allowed_issuers: self.allowed_issuers.clone(),
             required_email,
+            allowed_emails: self.allowed_emails.clone(),
             required_domain: self.required_domain.clone(),
             required_tenant: self.required_tenant.clone(),
             required_subject: self.required_subject.clone(),
@@ -604,9 +626,19 @@ fn default_order() -> String {
 struct DevIdentity {
     id_token: String,
     idp_jwk: String,
-    /// Phone attestations (envelope schema 17) from the same test issuer, bound to the token's
-    /// nonce.
+    /// Phone (envelope schema 17) and payment (18) attestations from the same test issuer, bound
+    /// to the token's nonce.
     attestations: Vec<String>,
+}
+
+/// What the test issuer attests with an identity, as a signing service's identity provider does
+/// after a code is checked and a card hold is confirmed.
+#[derive(Default)]
+struct DemoAttests<'a> {
+    /// The signer entered a code texted to [`DEMO_PHONE`].
+    phone: bool,
+    /// The card hold behind the signer's payment value.
+    payment: Option<&'a PaymentClaims>,
 }
 
 /// The demo's fictional phone number for Bob (555-01xx numbers are reserved for fiction), the
@@ -639,18 +671,16 @@ fn mint_dev_identity(
     email: &str,
     enterprise: bool,
 ) -> Result<DevIdentity> {
-    mint_dev_identity_with(key, digest, email, enterprise, false)
+    mint_dev_identity_with(key, digest, email, enterprise, DemoAttests::default())
 }
 
-/// [`mint_dev_identity`], plus, when `phone`, the test issuer's attestation that the signer
-/// entered a code texted to [`DEMO_PHONE`] (as a signing service's identity provider writes it
-/// after the code is checked).
+/// [`mint_dev_identity`], plus the test issuer's attestations of what `attests` names.
 fn mint_dev_identity_with(
     key: &KeyPair,
     digest: &str,
     email: &str,
     enterprise: bool,
-    phone: bool,
+    attests: DemoAttests<'_>,
 ) -> Result<DevIdentity> {
     let issuer = TestIssuer::es256();
     let nonce = compute_nonce(&key.public_sec1(), digest);
@@ -671,22 +701,34 @@ fn mint_dev_identity_with(
         claims["hd"] = serde_json::json!(domain);
     }
     let mut attestations = Vec::new();
-    if phone {
+    let mut attest = |typ: &str, stated: serde_json::Value| {
+        let mut all = serde_json::json!({
+            "iss": DEV_ISSUER,
+            "aud": DEV_AUDIENCE,
+            "iat": now - 5,
+            "exp": now + 595,
+            "nonce": nonce,
+            "jti": format!("demo-{}", nonce.get(..16).unwrap_or_default()),
+        });
+        for (name, value) in stated.as_object().into_iter().flatten() {
+            all[name] = value.clone();
+        }
+        attestations.push(issuer.mint_typed(typ, all));
+    };
+    if attests.phone {
         let (commitment, hint) = demo_phone_terms();
-        attestations.push(issuer.mint_typed(
+        attest(
             signpdf_core::phone::PHONE_ATTESTATION_TYP,
             serde_json::json!({
-                "iss": DEV_ISSUER,
-                "aud": DEV_AUDIENCE,
-                "iat": now - 5,
-                "exp": now + 595,
-                "nonce": claims["nonce"],
-                "jti": format!("demo-{}", &claims["nonce"].as_str().unwrap_or_default()[..16]),
-                "channel": "sms",
-                "phone_commitment": commitment,
-                "phone_hint": hint,
+                "channel": "sms", "phone_commitment": commitment, "phone_hint": hint,
             }),
-        ));
+        );
+    }
+    if let Some(claims) = attests.payment {
+        attest(
+            signpdf_core::PAYMENT_ATTESTATION_TYP,
+            serde_json::to_value(claims)?,
+        );
     }
     Ok(DevIdentity {
         id_token: issuer.mint(claims),
@@ -853,6 +895,7 @@ fn run(cli: Cli) -> Result<()> {
             signer,
             out,
             decline,
+            approve,
             reason,
             set,
             tsa_url,
@@ -895,6 +938,7 @@ fn run(cli: Cli) -> Result<()> {
                 &out,
                 SignChoices {
                     decline,
+                    approve,
                     reason,
                     set,
                     tsa_url,
@@ -1219,6 +1263,7 @@ fn cmd_prepare(
             handle: s.handle.clone(),
             role: s.role.clone(),
             order: s.order,
+            action: s.action,
             identity_policy: s.identity_policy(),
         })
         .collect();
@@ -1398,9 +1443,11 @@ fn cmd_ltv(
     Ok(())
 }
 
-/// What `signpdf sign` was asked to do besides who signs: sign or decline, and with what.
+/// What `signpdf sign` was asked to do besides who signs: sign, approve or decline, and with
+/// what.
 struct SignChoices {
     decline: bool,
+    approve: bool,
     reason: Option<String>,
     /// `FIELD=VALUE` pairs.
     set: Vec<String>,
@@ -1422,6 +1469,7 @@ fn cmd_sign(
 ) -> Result<()> {
     let SignChoices {
         decline,
+        approve,
         reason,
         set,
         tsa_url,
@@ -1466,6 +1514,7 @@ fn cmd_sign(
         signer_id: signer.to_string(),
         field_values,
         decline,
+        approve,
         reason,
         id_token: token.id_token,
         idp_jwk: token.idp_jwk,
@@ -1485,7 +1534,11 @@ fn cmd_sign(
         tsa.as_ref().map(|t| t as &dyn Timestamper),
     )?;
     fs::write(out, &updated)?;
-    let verb = if decline { "Declined" } else { "Signed" };
+    let verb = match (decline, approve) {
+        (true, _) => "Declined",
+        (_, true) => "Approved",
+        _ => "Signed",
+    };
     let who = if signer.is_empty() {
         token.email.as_str()
     } else {
@@ -1736,6 +1789,12 @@ fn print_report(report: &VerificationReport) {
             "declined (void)"
         } else if report.complete {
             "complete"
+        } else if report
+            .envelope
+            .as_ref()
+            .is_some_and(|e| e.signers.iter().any(|s| s.action == SlotAction::Approve))
+        {
+            "signatures or approvals outstanding"
         } else {
             "signatures outstanding"
         }
@@ -1806,9 +1865,30 @@ fn print_report(report: &VerificationReport) {
         println!("  signers   :");
         for signer in &env.signers {
             println!(
-                "    - {} <{}> [{}] order {} {:?}",
-                signer.name, signer.handle, signer.id, signer.order, signer.status
+                "    - {} <{}> [{}] order {} {:?}{}{}",
+                signer.name,
+                signer.handle,
+                signer.id,
+                signer.order,
+                signer.status,
+                match signer.action {
+                    SlotAction::Sign => "",
+                    SlotAction::Approve => ", asked to approve",
+                },
+                signer
+                    .identity_policy
+                    .allowed_emails
+                    .as_ref()
+                    .map(|l| format!(", a group of {}", l.len()))
+                    .unwrap_or_default(),
             );
+        }
+        for p in &report.payments {
+            let who = env.signers.iter().find(|s| s.id == p.signer);
+            println!("  payment   :");
+            for line in p.describe(who.map_or(p.signer.as_str(), |s| s.name.as_str())) {
+                println!("    {line}");
+            }
         }
     }
     // Each finding with its stable code, which the apps translate.
@@ -2273,13 +2353,15 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
         test: false,
         title: "Mutual NDA".into(),
         signers: vec![
+            // A group (envelope schema 19): Alice or Amy signs for Example's legal team.
             SignerSpec {
                 id: "s1".into(),
-                name: "Alice Example".into(),
-                handle: alice_email.into(),
+                name: "Example legal team".into(),
+                handle: String::new(),
                 role: "Disclosing Party".into(),
                 order: 1,
-                identity_policy: consumer_policy(alice_email),
+                action: SlotAction::Sign,
+                identity_policy: group_policy(&[alice_email, "amy@example.com"]),
             },
             SignerSpec {
                 id: "s2".into(),
@@ -2287,6 +2369,7 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
                 handle: bob_email.into(),
                 role: "Receiving Party".into(),
                 order: 2,
+                action: SlotAction::Sign,
                 // Bob's slot asks for an organization identity of example.com (L3): his
                 // company's Google Workspace account, not a personal one; and a code texted to
                 // his phone (envelope schema 17).
@@ -2457,6 +2540,23 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
                 }),
                 ..demo_text("postal-address", 620.0)
             },
+            // A payment (schema version 18): 30% of the total Bob's answers give, less a
+            // discount, held on his card when he signs. The engine computes the amount from the
+            // sealed terms and answers, and the verifier computes it again.
+            Field {
+                payment: Some(PaymentTerms {
+                    tax_included: true,
+                    balance: Some(demo_line("Balance on delivery", None, "{total} * 0.7")),
+                    refund_terms: Some("Refunded in full until work starts.".into()),
+                    ..demo_payment_terms(vec![
+                        demo_line("Deposit, 30% of the total", None, "{total} * 0.3"),
+                        demo_line("Early payment discount", Some("-250.00"), ""),
+                    ])
+                }),
+                label: Some("Deposit".into()),
+                field_type: FieldType::Payment,
+                ..demo_text("deposit", 260.0)
+            },
         ]
         .into_iter()
         .map(demo_named)
@@ -2538,11 +2638,7 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
         }
     );
 
-    let bob_key = KeyPair::generate();
-    let bob_dev =
-        mint_dev_identity_with(&bob_key, &sha256_hex(&after_alice), bob_email, true, true)?;
-    let mut bob_req = dev_sign_request(bob_dev);
-    bob_req.field_values = vec![
+    let mut bob_values: Vec<(String, String)> = vec![
         ("t2".into(), "Bob Builder Ltd".into()),
         ("accept".into(), "true".into()),
         ("copy-email".into(), "true".into()),
@@ -2561,6 +2657,23 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
         // "EUR 37 500,00".
         ("seats".into(), "3".into()),
     ];
+    // His card is held for the deposit: 30% of 37 500,00 less 250,00 is EUR 11000.00. The test
+    // issuer attests the hold, as it attests his phone code.
+    let (deposit, claims) = demo_hold(&after_alice, "s2", &bob_values)?;
+    bob_values.push(("deposit".into(), deposit));
+    let bob_key = KeyPair::generate();
+    let bob_dev = mint_dev_identity_with(
+        &bob_key,
+        &sha256_hex(&after_alice),
+        bob_email,
+        true,
+        DemoAttests {
+            phone: true,
+            payment: Some(&claims),
+        },
+    )?;
+    let mut bob_req = dev_sign_request(bob_dev);
+    bob_req.field_values = bob_values;
     // Bob also draws his signature; it goes in his signature box, beside his verified identity.
     bob_req.drawn_signature = Some(demo_ink());
     // He signs in New York (UTC-05:00) after agreeing to the French text of the disclosure.
@@ -2731,6 +2844,7 @@ fn demo_pdf(title: &str, pages: usize, size: (u32, u32)) -> Vec<u8> {
 fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> Result<bool> {
     let alice_email = "alice@example.com";
     let bob_email = "bob@example.com";
+    let (carol_email, dan_email) = ("carol@example.com", "dan@example.com");
     let agreement = demo_pdf("Master services agreement", 2, (612, 792));
     let fees = demo_pdf("Schedule A: fees", 1, (612, 792));
     let processing = demo_pdf("Schedule B: data processing", 2, (595, 842));
@@ -2768,6 +2882,7 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
                 handle: alice_email.into(),
                 role: "Provider".into(),
                 order: 1,
+                action: SlotAction::Sign,
                 identity_policy: consumer_policy(alice_email),
             },
             SignerSpec {
@@ -2776,6 +2891,7 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
                 handle: bob_email.into(),
                 role: "Customer".into(),
                 order: 1,
+                action: SlotAction::Sign,
                 // A code texted to Bob's phone (envelope schema 17).
                 identity_policy: IdentityPolicy {
                     required_methods: vec![Method::Phone],
@@ -2783,6 +2899,26 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
                     phone_hint: Some(demo_phone_terms().1),
                     ..consumer_policy(bob_email)
                 },
+            },
+            // Two approvals (envelope schema 19), which are not signatures: Carol's, in a box of
+            // her own, and that of whoever of the finance team acts, who writes a cost center.
+            SignerSpec {
+                id: "a1".into(),
+                name: "Carol Example".into(),
+                handle: carol_email.into(),
+                role: "Manager".into(),
+                order: 1,
+                action: SlotAction::Approve,
+                identity_policy: consumer_policy(carol_email),
+            },
+            SignerSpec {
+                id: "a2".into(),
+                name: "Finance team".into(),
+                handle: String::new(),
+                role: "Finance".into(),
+                order: 1,
+                action: SlotAction::Approve,
+                identity_policy: group_policy(&["dora@example.com", dan_email]),
             },
         ],
         fields: vec![
@@ -2792,6 +2928,17 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
                 1,
             ),
             on_page(demo_field("bob-sign", "s2", FieldType::Signature, 200.0), 1),
+            on_page(
+                demo_field("carol-approves", "a1", FieldType::Signature, 280.0),
+                1,
+            ),
+            on_page(
+                Field {
+                    label: Some("Cost center".into()),
+                    ..demo_field("cost-center", "a2", FieldType::Text, 480.0)
+                },
+                2,
+            ),
             on_page(
                 demo_field("alice-initials", "s1", FieldType::Initials, 300.0),
                 2,
@@ -2813,6 +2960,31 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
                 Field {
                     label: Some("Purchase order".into()),
                     ..demo_field("bob-files", "s2", FieldType::Attachment, 480.0)
+                },
+                4,
+            ),
+            // From schema version 18: a test payment Bob makes, and an optional one Alice leaves.
+            on_page(
+                Field {
+                    label: Some("Set-up fee".into()),
+                    payment: Some(PaymentTerms {
+                        timing: "signature".into(),
+                        test: true,
+                        ..demo_payment_terms(vec![demo_line("Set-up fee", Some("49.00"), "")])
+                    }),
+                    ..demo_field("bob-pays", "s2", FieldType::Payment, 540.0)
+                },
+                4,
+            ),
+            on_page(
+                Field {
+                    label: Some("Support plan".into()),
+                    required: false,
+                    payment: Some(PaymentTerms {
+                        test: true,
+                        ..demo_payment_terms(vec![demo_line("Support plan", Some("120.00"), "")])
+                    }),
+                    ..demo_field("alice-pays", "s1", FieldType::Payment, 600.0)
                 },
                 4,
             ),
@@ -2839,9 +3011,21 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
     fs::write(dir.join("prepared-documents.pdf"), &prepared)?;
 
     let bob_key = KeyPair::generate();
-    let bob_dev = mint_dev_identity_with(&bob_key, &sha256_hex(&prepared), bob_email, false, true)?;
+    let mut bob_values = vec![("bob-ref".to_string(), "PO-2026-118".to_string())];
+    let (fee, claims) = demo_hold(&prepared, "s2", &bob_values)?;
+    bob_values.push(("bob-pays".into(), fee));
+    let bob_dev = mint_dev_identity_with(
+        &bob_key,
+        &sha256_hex(&prepared),
+        bob_email,
+        false,
+        DemoAttests {
+            phone: true,
+            payment: Some(&claims),
+        },
+    )?;
     let mut bob_req = dev_sign_request(bob_dev);
-    bob_req.field_values = vec![("bob-ref".into(), "PO-2026-118".into())];
+    bob_req.field_values = bob_values;
     // Bob chooses three letters for his initials (signer-v1); Alice keeps the letters of her
     // name, which the engine offers by default.
     bob_req.initials = Some("BvB".into());
@@ -2852,10 +3036,30 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
         data: demo_pdf("Purchase order PO-2026-118", 1, (595, 842)),
     }];
     let after_bob = sign_with(&prepared, &bob_key, &bob_req, Some(tsa))?;
+    // Carol approves; then Dan does for the finance team, whose cost center he writes.
+    let mut approved = after_bob;
+    for (email, values) in [
+        (carol_email, vec![]),
+        (
+            dan_email,
+            vec![("cost-center".to_string(), "CC-4120".to_string())],
+        ),
+    ] {
+        let key = KeyPair::generate();
+        let mut req = dev_sign_request(mint_dev_identity(
+            &key,
+            &sha256_hex(&approved),
+            email,
+            false,
+        )?);
+        req.approve = true;
+        req.field_values = values;
+        approved = sign_with(&approved, &key, &req, Some(tsa))?;
+    }
     let alice_key = KeyPair::generate();
-    let alice_dev = mint_dev_identity(&alice_key, &sha256_hex(&after_bob), alice_email, false)?;
+    let alice_dev = mint_dev_identity(&alice_key, &sha256_hex(&approved), alice_email, false)?;
     let signed = sign_with(
-        &after_bob,
+        &approved,
         &alice_key,
         &dev_sign_request(alice_dev),
         Some(tsa),
@@ -2874,13 +3078,17 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
         && signpdf_core::pades::pades_verify(&copy)?.is_empty();
     println!(
         "\n6. Envelope of {} documents ({} pages), combined into one PDF with a documents index, \
-         signed by Bob and Alice in parallel: {}{}. Convenience copy of document 2: {copy_name}.",
+         signed by Bob and Alice and approved by Carol and, for the finance team, Dan, in \
+         parallel: {}{}. Convenience copy of document 2: {copy_name}.",
         combined.documents.len(),
         combined.documents.iter().map(|d| d.page_count).sum::<u32>(),
         if report.valid { "VALID" } else { "INVALID?!" },
         if index_kept { "" } else { " (index LOST?!)" },
     );
-    Ok(report.valid && report.complete && index_kept && copy_ok)
+    let kinds: Vec<&str> = report.signatures.iter().map(|s| s.kind.as_str()).collect();
+    let approvals_ok = kinds == ["signed", "approved", "approved", "signed"]
+        && report.signatures[2].group == "Finance team";
+    Ok(report.valid && report.complete && index_kept && copy_ok && approvals_ok)
 }
 
 /// Demo part 4: the NDA prepared with `signature_timestamps = none`. Alice's signature is dated by
@@ -3152,6 +3360,9 @@ fn demo_evidence_ok(report: &VerificationReport) -> bool {
     let text_ok = value("notice-email") == Some("Legal@bob.example")
         && value("ein") == Some("12-3456789")
         && value("po") == Some("PO-2026-118");
+    let payment_ok = report.payments.len() == 1
+        && report.payments[0].total == "11000.00"
+        && report.payments[0].confirmed_by.as_deref() == Some(DEV_ISSUER);
     let verify_at_ok = env.verify_at.as_deref() == Some(DEMO_VERIFY_AT);
     let codes_ok = report.findings.len() == report.messages.len() + report.warnings.len();
     let offsets_ok = report.signatures.iter().all(|s| !s.utc_offset.is_empty());
@@ -3171,6 +3382,7 @@ fn demo_evidence_ok(report: &VerificationReport) -> bool {
     date_ok
         && number_ok
         && text_ok
+        && payment_ok
         && verify_at_ok
         && codes_ok
         && consents_ok
@@ -3183,6 +3395,15 @@ fn consumer_policy(email: &str) -> IdentityPolicy {
     IdentityPolicy {
         allowed_issuers: vec![DEV_ISSUER.to_string()],
         required_email: Some(email.to_string()),
+        ..Default::default()
+    }
+}
+
+/// The policy of a group's slot: any one of `emails` at the dev issuer may fill it.
+fn group_policy(emails: &[&str]) -> IdentityPolicy {
+    IdentityPolicy {
+        allowed_issuers: vec![DEV_ISSUER.to_string()],
+        allowed_emails: Some(emails.iter().map(|e| e.to_string()).collect()),
         ..Default::default()
     }
 }
@@ -3214,6 +3435,7 @@ fn demo_field(id: &str, signer: &str, field_type: FieldType, y: f64) -> Field {
         name: None,
         condition: None,
         prefill: None,
+        payment: None,
     }
 }
 
@@ -3250,6 +3472,70 @@ fn demo_text(id: &str, y: f64) -> Field {
         },
         ..demo_field(id, "s2", FieldType::Text, y)
     }
+}
+
+/// Payment terms of the demo, in euros, for `lines`.
+fn demo_payment_terms(lines: Vec<PaymentLine>) -> PaymentTerms {
+    PaymentTerms {
+        processor: signpdf_core::payment::PROCESSOR_STRIPE.into(),
+        account: "acct_SignPDFdemo".into(),
+        payee: "Alice Example Ltd".into(),
+        payee_country: "IE".into(),
+        contact: "alice@example.com".into(),
+        currency: "EUR".into(),
+        lines,
+        max: 50_000,
+        timing: "completion".into(),
+        tax_included: false,
+        balance: None,
+        refund_terms: None,
+        test: false,
+    }
+}
+
+/// A line of a demo payment: a fixed `amount`, or else the formula `expr`.
+fn demo_line(label: &str, amount: Option<&str>, expr: &str) -> PaymentLine {
+    PaymentLine {
+        label: label.into(),
+        amount: amount.map(str::to_string),
+        formula: amount.is_none().then(|| FormulaSpec {
+            expr: expr.into(),
+            map: Default::default(),
+        }),
+    }
+}
+
+/// The payment of slot `signer` of the prepared `pdf` with `answers`, held on a fictional card a
+/// minute ago: the field's value and what a signing service attests about it.
+fn demo_hold(
+    pdf: &[u8],
+    signer: &str,
+    answers: &[(String, String)],
+) -> Result<(String, PaymentClaims)> {
+    use signpdf_core::payment;
+    let env = workflow::read_envelope(pdf)?;
+    let due = payment::due(&env.fields, signer, &answers.iter().cloned().collect())?;
+    let field = env
+        .fields
+        .iter()
+        .find(|f| Some(&f.id) == due.field.as_ref())
+        .ok_or_else(|| anyhow!("signer {signer} has no payment"))?;
+    let amount = due.amount.as_deref().unwrap_or_default();
+    let hold = Hold {
+        reference: format!("pi_demo{signer}"),
+        brand: CardBrand::Visa,
+        last4: "4242".into(),
+        wallet: None,
+        at: signpdf_core::dates::utc_rfc3339(cli_now_unix() - 60)
+            .ok_or_else(|| anyhow!("the clock is out of range"))?,
+        keep_card: false,
+        text: "demo-1".into(),
+        lang: "en".into(),
+        statement: format!("I agree that Alice Example Ltd charges EUR {amount} to my card."),
+    };
+    let value = payment::value_for(&due, Some(&hold))?;
+    let claims = payment::claims_for(&env.envelope_id, field, &value)?;
+    Ok((value, claims))
 }
 
 /// The custom pattern of the demo's purchase-order field.
@@ -3315,6 +3601,7 @@ mod tests {
                 handle: "alice@example.com".into(),
                 role: String::new(),
                 order: 1,
+                action: SlotAction::Sign,
                 identity_policy: consumer_policy("alice@example.com"),
             }],
             fields: vec![],
@@ -3343,6 +3630,20 @@ mod tests {
         let ts = s.timestamp.as_ref().expect("signature timestamp");
         assert!(ts.is_trusted(), "{}", ts.detail);
         assert_eq!(s.time_source, "tsa");
+    }
+
+    /// `null` for a group's list is refused: read as no list, the slot would be open to anyone.
+    #[test]
+    fn a_null_list_of_addresses_is_refused() {
+        let slot = |list: &str| {
+            serde_json::from_str::<SignerSpecJson>(&format!(
+                r#"{{"id": "g1", "name": "Finance team", "handle": "", "order": 1{list}}}"#
+            ))
+        };
+        assert!(slot(r#", "allowed_emails": null"#).is_err());
+        let listed = slot(r#", "allowed_emails": ["dan@example.test"]"#).unwrap();
+        assert_eq!(listed.allowed_emails.unwrap(), ["dan@example.test"]);
+        assert!(slot("").unwrap().allowed_emails.is_none());
     }
 
     #[test]

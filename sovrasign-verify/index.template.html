@@ -90,6 +90,9 @@
         </div>
       </div>
 
+      <!-- Only for a form from a public link (words.js publicFormView). -->
+      <div class="card" id="public-form" hidden></div>
+
       <div class="card" id="signers-card">
         <h2 data-l10n="signers_title">Signers</h2>
         <table class="signers">
@@ -101,6 +104,12 @@
           </tr></thead>
           <tbody id="revisions"></tbody>
         </table>
+      </div>
+
+      <!-- Only for a document with payments (words.js paymentsView). -->
+      <div class="card" id="payments-card" hidden>
+        <h2 data-l10n="payments_h">Payments</h2>
+        <div id="payments"></div>
       </div>
 
       <div id="problems"></div>

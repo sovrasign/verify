@@ -24,8 +24,11 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::algorithms::AlgorithmUse;
-use crate::oidc::{self, Basis, IdentityPolicy, Jwk, Method, DEV_ISSUER};
-use crate::trust::{SigningTimeEvidence, TrustStore};
+use crate::attestation::{self, RecordContext};
+use crate::oidc::{self, Basis, IdentityPolicy, Method};
+use crate::trust::TrustStore;
+
+pub use crate::attestation::ATTESTATION_WINDOW_SECS;
 
 /// The JWS header `typ` of a phone attestation.
 pub const PHONE_ATTESTATION_TYP: &str = "signpdf-phone+jwt";
@@ -36,14 +39,6 @@ pub const ATTESTS_PHONE: &str = "phone";
 
 /// The only `channel` an attestation names today: a code sent by text message.
 pub const CHANNEL_SMS: &str = "sms";
-
-/// An attestation's life (`exp - iat`) is at most this, and its `iat` is within this of the ID
-/// token's `iat` and at most this after the record's `signed_at`.
-pub const ATTESTATION_WINDOW_SECS: i64 = 600;
-
-/// Clock tolerance when the signing time is held against the attestation's `exp` (the same as for
-/// the ID token at the signing time).
-const EXPIRY_LEEWAY_SECS: i64 = 300;
 
 /// The length of a commitment: a SHA-256 digest.
 const COMMITMENT_BYTES: usize = 32;
@@ -81,61 +76,20 @@ pub fn commitment_of(salt: &[u8], e164: &str) -> String {
     URL_SAFE_NO_PAD.encode(h.finalize())
 }
 
-#[derive(Debug, Deserialize)]
-struct Header {
-    alg: String,
-    #[serde(default)]
-    typ: Option<String>,
-    #[serde(default)]
-    kid: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum Audience {
-    One(String),
-    Many(Vec<String>),
-}
-
-impl Audience {
-    fn values(&self) -> Vec<&str> {
-        match self {
-            Audience::One(a) => vec![a.as_str()],
-            Audience::Many(v) => v.iter().map(String::as_str).collect(),
-        }
-    }
-}
-
+/// What a phone attestation claims, besides what every attestation does.
 #[derive(Debug, Deserialize)]
 struct Claims {
-    iss: String,
-    aud: Audience,
-    iat: i64,
-    exp: i64,
-    nonce: String,
-    #[allow(dead_code)]
-    jti: String,
     channel: String,
     phone_commitment: String,
     phone_hint: String,
 }
 
-/// The three segments of a compact JWS, its header and its claims, **unverified**.
-fn parse(jws: &str) -> Result<(Header, Claims, [&str; 3]), String> {
-    let mut parts = jws.split('.');
-    let (h, p, s) = match (parts.next(), parts.next(), parts.next(), parts.next()) {
-        (Some(h), Some(p), Some(s), None) => (h, p, s),
-        _ => return Err("it is not a compact JWS".into()),
-    };
-    let decode = |seg: &str| URL_SAFE_NO_PAD.decode(seg.trim_end_matches('=')).ok();
-    let header: Header = decode(h)
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .ok_or("its header cannot be read")?;
-    let claims: Claims = decode(p)
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .ok_or("its claims cannot be read, or one is missing")?;
-    Ok((header, claims, [h, p, s]))
-}
+/// What a phone attestation is called and needs ([`attestation::check`]).
+const KIND: attestation::Kind = attestation::Kind {
+    typ: PHONE_ATTESTATION_TYP,
+    capability: ATTESTS_PHONE,
+    what: "phone codes",
+};
 
 /// The `nonce` of an attestation, read **without** checking its signature (for `sign`, which
 /// refuses an attestation made for another signature).
@@ -152,11 +106,8 @@ pub fn claimed_for(attestations: &[String], policy: &IdentityPolicy) -> Option<B
         return None;
     };
     attestations.iter().find_map(|a| {
-        let (header, claims, _) = parse(a).ok()?;
-        (header.typ.as_deref() == Some(PHONE_ATTESTATION_TYP)
-            && &claims.phone_commitment == c
-            && &claims.phone_hint == h)
-            .then(|| phone_basis(claims.iss, h))
+        let (issuer, claims) = attestation::peek::<Claims>(a, PHONE_ATTESTATION_TYP)?;
+        (&claims.phone_commitment == c && &claims.phone_hint == h).then(|| phone_basis(issuer, h))
     })
 }
 
@@ -167,6 +118,7 @@ fn phone_basis(issuer: String, hint: &str) -> Basis {
         organization: None,
         phone_hint: Some(hint.to_string()),
         sign_in: None,
+        shown_by: None,
     }
 }
 
@@ -209,89 +161,19 @@ pub fn check_attestation(
     ctx: &AttestationContext<'_>,
     trust: &TrustStore,
 ) -> Result<CheckedAttestation, String> {
-    let (header, claims, [h, p, s]) = parse(jws)?;
-    if header.typ.as_deref() != Some(PHONE_ATTESTATION_TYP) {
-        return Err(format!("its type is not {PHONE_ATTESTATION_TYP}"));
-    }
-    if header.alg != "ES256" {
-        return Err(format!("it is signed with '{}', not ES256", header.alg));
-    }
-    let iss = claims.iss.as_str();
-    let dev = trust.allow_insecure_dev_issuer && oidc::issuer_matches(DEV_ISSUER, iss, None);
-    if !dev && !trust.attests(iss, ATTESTS_PHONE) {
-        return Err(format!(
-            "its issuer {iss} is not one the verifier trusts to attest phone codes"
-        ));
-    }
-
-    // The key: one the trust store pins for the issuer, or the record's ID-token key when the
-    // same issuer made both (the trust store then still has to pin it, below).
-    let mut candidates = trust.attestation_keys(iss, header.kid.as_deref());
-    if let Some(jwk) = ctx
-        .record_jwk
-        .and_then(|j| serde_json::from_str::<Jwk>(j).ok())
-        .filter(|j| header.kid.is_none() || j.kid == header.kid)
-    {
-        candidates.push(jwk);
-    }
-    let signing_input = format!("{h}.{p}");
-    let sig = URL_SAFE_NO_PAD
-        .decode(s.trim_end_matches('='))
-        .map_err(|_| "its signature cannot be read".to_string())?;
-    let jwk = candidates
-        .into_iter()
-        .filter(|k| k.kty == "EC")
-        .find(|k| oidc::verify_es256(k, signing_input.as_bytes(), &sig).is_ok())
-        .ok_or_else(|| format!("its signature does not verify under a key of {iss}"))?;
-
-    // The key must be one the trust store pins for the issuer and an audience it trusts, valid
-    // when the attestation was issued.
-    let time = SigningTimeEvidence {
-        issued_at: Some(claims.iat),
+    let record = RecordContext {
+        id_token_nonce: ctx.id_token_nonce,
+        id_token_issued_at: ctx.id_token_issued_at,
+        signed_at: ctx.signed_at,
+        signing_time: ctx.signing_time,
+        record_jwk: ctx.record_jwk,
         existed_before: ctx.existed_before,
+        opening: ctx.opening,
     };
-    let checks: Vec<_> = claims
-        .aud
-        .values()
-        .into_iter()
-        .map(|aud| trust.check_identity_at(iss, None, aud, &jwk, time))
-        .collect();
-    if !checks.iter().any(|c| c.trust.is_acceptable()) {
-        return Err(checks.into_iter().next().map_or_else(
-            || "it names no audience".to_string(),
-            |c| format!("its key is not trusted: {}", c.reason),
-        ));
-    }
-
+    let checked = attestation::check::<Claims>(jws, &KIND, &record, trust)?;
+    let claims = checked.claims;
     if claims.channel != CHANNEL_SMS {
         return Err(format!("its channel '{}' is not sms", claims.channel));
-    }
-    if claims.nonce != ctx.id_token_nonce {
-        return Err("it was issued for another signature (its nonce is not the ID token's)".into());
-    }
-    if claims.exp <= claims.iat || claims.exp - claims.iat > ATTESTATION_WINDOW_SECS {
-        return Err(format!(
-            "its life (exp - iat) is not between 1 and {ATTESTATION_WINDOW_SECS} seconds"
-        ));
-    }
-    if claims.iat > ctx.signed_at + ATTESTATION_WINDOW_SECS {
-        return Err("it was issued after the signature".into());
-    }
-    if ctx.opening {
-        // Confirmed at opening: the code was entered for this signature, at most the window
-        // before it (the opening nonce binds the attestation to the signature's key).
-        if ctx.signed_at - claims.iat > ATTESTATION_WINDOW_SECS {
-            return Err(format!(
-                "it was issued more than {ATTESTATION_WINDOW_SECS} seconds before the signature"
-            ));
-        }
-    } else if (claims.iat - ctx.id_token_issued_at).abs() > ATTESTATION_WINDOW_SECS {
-        return Err(format!(
-            "it was issued more than {ATTESTATION_WINDOW_SECS} seconds from the ID token"
-        ));
-    }
-    if ctx.signing_time > claims.exp + EXPIRY_LEEWAY_SECS {
-        return Err("it had expired when the document was signed".into());
     }
     let (Some(c), Some(hint)) = (&ctx.policy.phone_commitment, &ctx.policy.phone_hint) else {
         return Err("the signer's slot names no phone number".into());
@@ -303,8 +185,8 @@ pub fn check_attestation(
         return Err("its last two digits are not the slot's".into());
     }
     Ok(CheckedAttestation {
-        basis: phone_basis(claims.iss.clone(), hint),
-        algorithms: oidc::token_algorithms(jws, &jwk),
+        basis: phone_basis(checked.issuer, hint),
+        algorithms: checked.algorithms,
     })
 }
 
@@ -312,6 +194,7 @@ pub fn check_attestation(
 mod tests {
     use super::*;
     use crate::oidc::testing::TestIssuer;
+    use crate::oidc::DEV_ISSUER;
 
     const ISS: &str = "https://id.example.test";
     const AUD: &str = "signpdf-client";

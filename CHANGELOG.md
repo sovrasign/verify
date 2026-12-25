@@ -14,6 +14,53 @@ While a version is being prepared its heading says `unreleased`; tagging it give
 
 ## [0.3.0] - unreleased
 
+- Approvals and groups (envelope schema 19, Run 78). A slot's `action` can be `approve`: the person
+  approves the document instead of signing it, with the same identity, order, time and integrity
+  checks. The record, the audit entry and the slot's status say `approved`, and the signature box,
+  the certificate, the Verify page and the app say "Approved by", never "Signed by". What a slot
+  does is sealed: the verifier rejects the other action (`slot_action_mismatch`), `sign` refuses it
+  (`action_mismatch`; `SignRequest.approve`, `signpdf sign --approve`), and an envelope needs at
+  least one signer (`signer_required`). An approver may decline, and has no initials or payment
+  field (`approver_field`). A slot's policy can carry `allowed_emails`, 1 to 50 addresses of which
+  any one completes it; the slot's name is then the group's, and the report says who acted and for
+  which group (`group`). A list never stands beside a rule that names one person
+  (`allowed_emails_invalid`), and neither its addresses nor the group's name hold invisible
+  characters (a name keeps the joiners its script needs). One person who completes two slots, at
+  least one of them a group's, is a warning (`same_person_two_slots`). From version 19 only
+  `action` says who can pay; the free-text `role` does up to version 18. Version 19 is written only for a document with an approver or a group;
+  every other document is written as before, byte for byte (`spec/envelope-format.md` §4.12, §5.3;
+  `docs/SECURITY_MODEL.md` §5). In `out_of_order`, `signed_after_decline` and `signed_after_expiry`
+  the English text now says "signed or approved"; the codes are the same.
+- The Verify page names a signature and a refusal in its ten languages, where it showed the
+  engine's own word (`signed`, `declined`).
+- Payment fields (envelope schema 18, Run 76). A field of type `payment` states who is paid, the
+  lines (fixed amounts or formulas over the answers), a maximum, when the card is charged and
+  whether it is a test; the engine computes the amount from the signer's answers, once, and
+  `sign`, the verifier and the new WebAssembly exports `signpdf_payment_due`,
+  `signpdf_payment_value` and `signpdf_check_payment_terms` give the same one. The signed value
+  records the card hold and the words the payer agreed to. A signature record may hold a payment
+  attestation beside a phone one; the verifier confirms the hold only with one from an issuer
+  listed with `attests: ["payment"]`, says so in `payments` of its report and in the certificate
+  of completion, and never says that anything was paid. New codes: `payment_terms_invalid`,
+  `payment_value_invalid`, `payment_amount_mismatch`, `payment_missing`, `payment_unexpected`,
+  `payment_attestation_invalid`, `payment_not_confirmed`, `payment_test`, `amount_over_maximum`.
+  Version 18 is written only for a document with such a field; every other document is written
+  as before, byte for byte (`spec/envelope-format.md` §4.11, §5.6).
+- The Verify page shows payments, and says how a signer proved their email address (a one-time code,
+  a passkey, their own account, either, or not specified), in its ten languages.
+- A payment card number in a text or multi-line value is refused when a document is prepared or
+  signed and by `signpdf_check_value` (`value_card_number`), in every schema version. The
+  verifier does not judge it, so documents that hold one stay as valid as they were.
+- The certificate of completion names the method used (Run 76). A line "Method used" stands before
+  "Assurance", in the hosted certificate's words: "Email code", "Passkey", "Own account",
+  "Verified with Google", each with "+ phone code" when a phone code was confirmed too. The basis
+  of an `email-code` method carries `shown_by` (`code`, `passkey` or `account`), read from the
+  token's `acr`, and its description says the same: a passkey (`urn:signpdf:acr:passkey`) no longer
+  reads "email confirmed with a one-time code". When the token names none of them the field is
+  absent and the words are "Email code or passkey", for a provider the trust store lists as
+  `email-code`; for one it states no `kind` for, it is `not-specified` and the words are "Not
+  specified". Only words change: the method, the level (L1) and every verdict are as before, for
+  existing documents too.
 - One sign-in for "Sign it myself", and phone codes confirmed at opening (Run 72). A new
   assessment method `account-session` (L1): a token whose `acr` is
   `urn:signpdf:acr:account-session`, the signing service's word that the person who prepared the

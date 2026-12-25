@@ -109,11 +109,55 @@ pub fn check_size(len: usize, what: &str) -> Result<()> {
 
 /// Characters that reorder text when it is shown (bidirectional controls): a name holding one
 /// can be shown as something else ("invoice\u{202E}fdp.exe").
-fn is_bidi_control(c: char) -> bool {
+pub(crate) fn is_bidi_control(c: char) -> bool {
     matches!(
         c,
         '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
     )
+}
+
+/// Characters that show nothing and that no name needs: zero-width space and no-break space, soft
+/// hyphen, invisible operators, blank Hangul letters, tags and the like. Not the ones a script
+/// uses to join or shape its letters ([`joins_or_shapes`]).
+pub(crate) fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'
+            | '\u{2060}'..='\u{2065}'
+            | '\u{206A}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E00FF}'
+            | '\u{E01F0}'..='\u{E0FFF}'
+    )
+}
+
+/// Characters that show nothing alone but that some scripts need inside a name: the zero-width
+/// joiner and non-joiner (Persian, Indic scripts, emoji), the grapheme joiner, variation selectors
+/// (Japanese names, Mongolian, emoji) and the fillers of old Hangul syllables.
+pub(crate) fn joins_or_shapes(c: char) -> bool {
+    matches!(
+        c,
+        '\u{034F}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{180B}'..='\u{180D}'
+            | '\u{180F}'
+            | '\u{200C}'..='\u{200D}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
+}
+
+/// Whether `c` leaves nothing to see: a space, or one of the characters above.
+pub(crate) fn shows_nothing(c: char) -> bool {
+    c.is_whitespace() || c == '\u{2800}' || is_invisible(c) || joins_or_shapes(c)
 }
 
 /// Check a document name: 1 to [`MAX_DOCUMENT_NAME_CHARS`] characters, not only spaces, without

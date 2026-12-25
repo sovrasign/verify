@@ -27,9 +27,13 @@ import {
   formChecksView,
   isDevTrust,
   providerName,
+  paymentsView,
+  publicFormView,
+  shownWarnings,
   revisionCard,
   revisionView,
   revisions,
+  mixed,
   signerRows,
   stampView,
   statusTag,
@@ -513,6 +517,7 @@ function renderSignerRow(r) {
   } else {
     who.append(el("strong", r.who));
   }
+  if (r.group) who.append(el("span", r.group, "addr"));
   tr.append(who);
   tr.append(el("td", r.did, "did"));
   const how = el("td", r.method || "—", "how");
@@ -525,6 +530,19 @@ function renderSignerRow(r) {
   return tr;
 }
 
+/** What signers agreed to pay, one block each: a test payment says so first. */
+function renderPayments(report) {
+  const payments = paymentsView(report, trust);
+  for (const p of payments) {
+    const div = el("div", undefined, "payment");
+    if (p.test) div.append(el("p", p.test, "test"));
+    for (const line of p.lines) div.append(el("p", line, "line"));
+    for (const note of p.notes) div.append(el("p", note, "line small muted"));
+    $("payments").append(div);
+  }
+  $("payments-card").hidden = !payments.length;
+}
+
 /** The technical details of each signature: who, the evidence, the clock, and the rest. */
 function renderTechSignatures(report) {
   const box = $("tech-signatures");
@@ -533,7 +551,7 @@ function renderTechSignatures(report) {
   if (!all.length) return;
   box.append(el("h3", t("tech_signatures")));
   for (const s of all) {
-    const v = revisionView(s, report, trust);
+    const v = revisionView(s, report, trust, location.host);
     const card = revisionCard(v);
     const div = el("div", undefined, "sig");
     const head = el("p", undefined, "sig-head");
@@ -568,7 +586,7 @@ function renderTimestamps(report) {
 }
 
 /** The engine's own words for what failed: folded, as they are technical; warnings stay open. */
-function renderProblems(report) {
+function renderProblems(report, form) {
   const box = $("problems");
   box.replaceChildren();
   const failed = report.messages || [];
@@ -582,7 +600,7 @@ function renderProblems(report) {
     d.append(ul);
     box.append(d);
   }
-  const warnings = report.warnings || [];
+  const warnings = shownWarnings(report, form);
   if (warnings.length) {
     const card = el("div", undefined, "card");
     card.append(el("h2", t("problems_warnings")));
@@ -595,8 +613,10 @@ function renderProblems(report) {
 
 /** Clears what one file showed, before the next result is laid out. */
 function clearResult() {
-  for (const id of ["facts", "form-checks", "summary", "revisions", "timestamps", "problems", "audit", "tech", "tech-documents", "tech-signatures"]) $(id).replaceChildren();
+  for (const id of ["facts", "form-checks", "summary", "revisions", "payments", "timestamps", "problems", "audit", "tech", "tech-documents", "tech-signatures", "public-form"]) $(id).replaceChildren();
+  $("public-form").hidden = true;
   $("signers-card").hidden = true;
+  $("payments-card").hidden = true;
   $("activity").hidden = true;
   $("tech-report").hidden = true;
   $("raw-box").hidden = true;
@@ -626,12 +646,23 @@ function renderReport(report) {
     $("summary").append(open);
   }
 
-  const rows = signerRows(report, trust);
+  const form = publicFormView(report, trust, location.host);
+  if (form) $("public-form").append(el("h2", form.title), ...(form.note ? [el("p", form.note, "why")] : []), ...form.lines.map((l) => el("p", l, "line")));
+  $("public-form").hidden = !form;
+
+  const rows = signerRows(report, trust, location.host);
   const revs = $("revisions");
   for (const r of rows) revs.append(renderSignerRow(r));
   $("signers-card").hidden = !rows.length;
+  // Where someone approves, the table is about people, not only signers (kept for a language switch).
+  for (const [sel, key] of [["#signers-card h2", "signers_title"], ["#signers-card th", "col_signer"]]) {
+    const e = document.querySelector(sel);
+    e.dataset.l10n = mixed(report, key);
+    e.textContent = t(e.dataset.l10n);
+  }
+  renderPayments(report);
 
-  renderProblems(report);
+  renderProblems(report, form);
 
   const audit = $("audit");
   for (const e of env.audit_log || []) {

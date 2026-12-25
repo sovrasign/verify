@@ -100,6 +100,7 @@ pub fn field(id: &str, signer: &str, ty: FieldType, page: u32, y: f64) -> Field 
         name: None,
         condition: None,
         prefill: None,
+        payment: None,
     }
 }
 
@@ -139,6 +140,7 @@ pub fn spec(id: &str, name: &str, email: &str, order: u32) -> SignerSpec {
         handle: email.into(),
         role: "Party".into(),
         order,
+        action: Default::default(),
         identity_policy: consumer_policy(email),
     }
 }

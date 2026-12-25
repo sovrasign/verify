@@ -113,6 +113,9 @@ pub enum FieldMark {
     Radio {
         selected: bool,
     },
+    /// No mark: the text's lines (separated by `\n`) one under the other, each at its own size, as
+    /// a payment field draws them. Lines are never wrapped.
+    Lines,
 }
 
 /// The `/Contents` of a field annotation: the text itself or, for a marked field, a plain-text
@@ -138,11 +141,11 @@ pub fn legacy_field_contents(text: &str, mark: FieldMark, multiline: bool) -> St
 /// The annotation text of a field, each character of it passed through `draw`.
 fn contents_with(text: &str, mark: FieldMark, multiline: bool, draw: fn(char) -> char) -> String {
     let full = match mark {
-        FieldMark::None => text.to_string(),
+        FieldMark::None | FieldMark::Lines => text.to_string(),
         FieldMark::Checkbox { checked } => format!("[{}] {text}", if checked { 'X' } else { ' ' }),
         FieldMark::Radio { selected } => format!("({}) {text}", if selected { 'o' } else { ' ' }),
     };
-    if multiline {
+    if multiline || mark == FieldMark::Lines {
         multiline_with(&full, draw)
     } else {
         full.chars().take(120).map(draw).collect()
@@ -547,6 +550,9 @@ pub struct SignatureCaption {
     pub issuer: String,
     /// How the box is laid out ([`BoxLook`]).
     pub look: BoxLook,
+    /// The box of an approval, which is not a signature: `Approved by <name>` over the details,
+    /// and never a drawing (envelope schema version 19, [`BoxLook::Hero`] only).
+    pub approval: bool,
 }
 
 /// The layout of a visible signature box.
@@ -5200,10 +5206,15 @@ fn hero_box(w: f32, h: f32, caption: &SignatureCaption, with_ink: bool) -> Signa
     let pad = 3.0_f32;
     let inner = (w - 2.0 * pad).max(1.0);
     let grey = "0.33 0.33 0.33 rg";
-    let name = drawable_caption(&caption.signer_name, 72);
+    let (by, code) = if caption.approval {
+        ("Approved by ", "Code")
+    } else {
+        ("", "Sig")
+    };
+    let name = drawable_caption(&format!("{by}{}", caption.signer_name), 72);
     let sig = drawable_caption(
         &format!(
-            "Sig {} \u{b7} {} \u{b7} via {}",
+            "{code} {} \u{b7} {} \u{b7} via {}",
             caption.code,
             caption.signed_at,
             hero_issuer(&caption.issuer)
@@ -5338,7 +5349,7 @@ fn mark_ops(mark: FieldMark, side: f32, y0: f32) -> String {
     };
     let stroke = "0 0 0.35 RG\n0.8 w\n";
     match mark {
-        FieldMark::None => String::new(),
+        FieldMark::None | FieldMark::Lines => String::new(),
         FieldMark::Checkbox { checked } => {
             let mut s = format!("{stroke}{} {} {} {} re\nS\n", n(x1), n(y1), n(d), n(d));
             if checked {
@@ -5434,6 +5445,34 @@ fn field_appearance(ft: &FieldText) -> DrawnField {
         cs.push_str("ET\nQ\n");
         return DrawnField {
             size,
+            w,
+            h,
+            content: cs,
+        };
+    }
+    if ft.mark == FieldMark::Lines {
+        // Rows of equal height, each line sized as a single-line field of that height would be.
+        let text = multiline_text(&ft.text);
+        let lines: Vec<&str> = text.split('\n').collect();
+        let row = h / lines.len() as f32;
+        let room = (w - 2.0 * FIELD_PAD).max(1.0);
+        let mut first = None;
+        let mut cs = format!("q\n0 0 {} {} re\nW\nn\n", fmt_num(w), fmt_num(h));
+        for (i, line) in lines.iter().enumerate() {
+            let size = fit_size(line, (row * 0.6).clamp(4.0, 14.0), room);
+            let bottom = h - row * (i + 1) as f32;
+            cs.push_str(&format!(
+                "BT\n/Helv {s} Tf\n0 0 0.35 rg\n{x} {y} Td\n({t}) Tj\nET\n",
+                s = fmt_num(size),
+                x = fmt_num(FIELD_PAD),
+                y = fmt_num(bottom + ((row - size) / 2.0).max(1.0) + 1.0),
+                t = winansi_literal(line),
+            ));
+            first.get_or_insert(size);
+        }
+        cs.push_str("Q\n");
+        return DrawnField {
+            size: first.unwrap_or(4.0),
             w,
             h,
             content: cs,
@@ -6129,6 +6168,7 @@ mod appearance_tests {
     fn version_11_draws_the_hero_box_and_a_measured_stamp() {
         let hero = SignatureCaption {
             look: BoxLook::Hero,
+            approval: false,
             issuer: "microsoft".into(),
             ..caption()
         };
@@ -6223,6 +6263,7 @@ mod appearance_tests {
             signed_at: "2026-10-10 13:27 UTC".into(),
             issuer: "google".into(),
             look: BoxLook::Framed,
+            approval: false,
         }
     }
 

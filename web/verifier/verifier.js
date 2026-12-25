@@ -369,6 +369,7 @@ function tag(text, kind) {
 
 function renderRevision(s) {
   const li = el("li");
+  const approved = s.kind === "approved";
   const head = el("div");
   const kindName = word("kind_", s.kind);
   head.append(el("strong", s.signer_id ? t("slot", { kind: kindName, id: s.signer_id }) : kindName));
@@ -387,8 +388,13 @@ function renderRevision(s) {
   }
   li.append(head);
   if (s.idp_email) {
-    li.append(el("div", t("identity", { email: s.idp_email, provider: I18N.providerName(s.idp_issuer, trust) })));
+    // An approver is said to have approved, in words, and never to have signed.
+    const said = approved ? "identity_approved" : "identity";
+    li.append(el("div", t(said, { email: s.idp_email, provider: I18N.providerName(s.idp_issuer, trust) })));
   }
+  // A slot any one address of a list could fill (schema 19): the person above acted for a group,
+  // whose name is the preparer's text.
+  if (s.group) li.append(el("div", t("group", { group: s.group })));
   // When the signer confirmed who they are (envelope schema 14): at signing, or when they opened
   // the document; next to the identity, because the level says how strongly and this line when.
   const binding = bindingText(s);
@@ -403,7 +409,8 @@ function renderRevision(s) {
   for (const b of s.basis || []) {
     li.append(el("div", I18N.basisText(lang, b, trust), "muted"));
   }
-  const clock = s.time_source === "tsa" ? t("clock_tsa") : t("clock_device");
+  const device = approved ? "clock_device_approver" : "clock_device";
+  const clock = s.time_source === "tsa" ? t("clock_tsa") : t(device);
   li.append(el("div", t("time", { time: s.signed_at, clock, code: s.signature_code }), "muted"));
   // A device time is bounded by the identity token's issue time and the first trusted timestamp
   // after the signature (for an envelope without signature timestamps, the one added when it ends).
@@ -418,7 +425,7 @@ function renderRevision(s) {
     li.append(el("div", made, "muted"));
   }
   if (s.local_signed_at) {
-    li.append(el("div", t("local_time", { time: s.local_signed_at, offset: s.utc_offset }), "muted"));
+    li.append(el("div", t(approved ? "local_time_approver" : "local_time", { time: s.local_signed_at, offset: s.utc_offset }), "muted"));
   }
   // The drawing beside the caption, from the signer's record: decoration, never who signed.
   if (s.drawing) {
@@ -435,13 +442,22 @@ function renderRevision(s) {
   return li;
 }
 
+// Whether someone is asked to approve, not to sign (schema 19): the summary then says "approved"
+// too. The slot's sealed `action` says it; the engine left it out of every older document.
+function asksApproval(env) {
+  return ((env && env.signers) || []).some((s) => s.action === "approve");
+}
+
 // The binding line of a revision, or null (older documents, the preparer, an unknown mode,
 // which the engine already reports as a problem). An opening-v1 signature reads as confirmed only
 // when the engine gave its times, which it does only when every check passed under trusted time.
 function bindingText(s) {
   const b = s.binding;
   if (!b || !b.mode) return null;
-  if (b.mode === "document") return { text: t("binding_document"), positive: true };
+  const approved = s.kind === "approved";
+  if (b.mode === "document") {
+    return { text: t(approved ? "binding_document_approved" : "binding_document"), positive: true };
+  }
   if (b.mode !== "opening-v1") return null;
   if (s.valid && b.confirmed_at && b.timestamped_at) {
     const n = b.minutes_between || 0;
@@ -450,7 +466,7 @@ function bindingText(s) {
     else if (n >= 2) delta = t("binding_minutes", { n });
     else if (n === 1) delta = t("binding_one_minute");
     else delta = t("binding_under_minute");
-    const text = t("binding_opening", {
+    const text = t(approved ? "binding_opening_approved" : "binding_opening", {
       provider: I18N.providerName(b.confirmed_with, trust),
       attestor: attestorName(b.attestor),
       confirmed: b.confirmed_at,
@@ -461,7 +477,9 @@ function bindingText(s) {
   }
   let why = t("binding_why_checks");
   if (s.valid && b.attestor_trust && b.attestor_trust !== "trusted") why = t("binding_why_attestor");
-  else if (s.valid && b.time_trust === "no-trusted-time") why = t("binding_why_time");
+  else if (s.valid && b.time_trust === "no-trusted-time") {
+    why = t(approved ? "binding_why_time_approved" : "binding_why_time");
+  }
   return { text: t("binding_withheld", { why }), positive: false };
 }
 
@@ -530,7 +548,7 @@ function renderReport(report) {
     verdict.append(el("div", report.integrity_ok ? t("test_intact") : t("test_broken")));
   } else if (report.valid) {
     verdict.className = "verdict ok";
-    verdict.textContent = t("verdict_valid");
+    verdict.textContent = t(asksApproval(report.envelope) ? "verdict_valid_approvals" : "verdict_valid");
   } else if (report.trusted_time_pending) {
     verdict.className = "verdict warn";
     verdict.textContent = t("verdict_pending");
@@ -576,15 +594,19 @@ function renderReport(report) {
     open.append(a);
     summary.append(open);
   }
-  const state = report.declined ? t("state_declined") : report.complete ? t("state_complete") : t("state_outstanding");
+  const approvals = asksApproval(env);
+  const state = report.declined ? t("state_declined") : report.complete ? t("state_complete")
+    : t(approvals ? "state_outstanding_approvals" : "state_outstanding");
   summary.append(el("div", t("status", { state })));
   // The trusted upper bound on every signing time: what bounds the last revision bounds all.
   const revisions = [report.preparer, ...(report.signatures || [])].filter(Boolean);
   const last = revisions[revisions.length - 1];
   if (last) {
+    // An approval is named beside the signatures only when the document holds one.
+    const approved = (report.signatures || []).some((r) => r.kind === "approved");
     summary.append(el("div", last.existed_before
-      ? t("existed_all", { time: last.existed_before.time, tsa: last.existed_before.tsa_name || "?" })
-      : t("no_ts_yet")));
+      ? t(approved ? "existed_all_approvals" : "existed_all", { time: last.existed_before.time, tsa: last.existed_before.tsa_name || "?" })
+      : t(approved ? "no_ts_yet_approvals" : "no_ts_yet")));
   }
   const sha = el("div", "SHA-256: ", "muted");
   sha.append(el("code", report.document_sha256));
@@ -607,6 +629,22 @@ function renderReport(report) {
         ? t("form_prefilled_one", { names })
         : t("form_prefilled", { n: kept.length, names }), "muted"));
     }
+  }
+  // Payments (schema 18): the engine reports one for each sound revision of a signer who had one,
+  // after it computed the amount again. The payee, the labels and the agreed words are the
+  // sender's and the service's text: shown as text, never as markup.
+  if (report.integrity_ok && (report.payments || []).length) {
+    summary.append(el("h3", t("payments_h")));
+    const ul = el("ul", undefined, "payments");
+    for (const p of report.payments) {
+      const signer = (env.signers || []).find((s) => s.id === p.signer);
+      const li = el("li");
+      for (const line of I18N.paymentText(lang, p, (signer && signer.name) || p.signer, effective)) {
+        li.append(line.test ? el("strong", line.text) : el("div", line.text, line.note ? "muted" : undefined));
+      }
+      ul.append(li);
+    }
+    summary.append(ul);
   }
 
   const revs = document.getElementById("revisions");

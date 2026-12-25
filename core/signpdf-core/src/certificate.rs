@@ -8,6 +8,8 @@
 //! break the "last signature covers the whole file" rule.
 
 use crate::error::{Result, SignPdfError};
+use crate::model::{RecordKind, SlotAction};
+use crate::oidc::{Basis, Method};
 use crate::pades::winansi_literal;
 use crate::trust::TrustStore;
 use crate::workflow::{self, human_time, SignatureStatus, VerificationReport};
@@ -126,20 +128,42 @@ pub fn render_named(report: &VerificationReport, product: &str) -> Vec<u8> {
     } else {
         "INVALID - the document or its signing history failed verification"
     };
+    // Approvers (envelope schema 19) approve; nothing here calls that signing.
+    let approvals = env.is_some_and(|e| e.signers.iter().any(|s| s.action == SlotAction::Approve));
     lines.push(Line::Heading("Verdict".into()));
     lines.push(Line::Text(verdict.into()));
     let state = if report.declined {
         "declined (void)"
+    } else if report.complete && approvals {
+        "completed - every signer signed and every approver approved"
     } else if report.complete {
         "completed - all signers signed"
+    } else if approvals {
+        "in progress - signatures or approvals outstanding"
     } else {
         "in progress - signatures outstanding"
     };
     lines.push(Line::Text(format!("Status: {state}")));
+    // From here on the words follow what people did, not what they were asked to do: an approval
+    // is named beside the signatures only once the document holds one.
+    let approved = report
+        .signatures
+        .iter()
+        .any(|s| s.kind == RecordKind::Approved.as_str());
     // The trusted upper bound on every signing time: the earliest trusted timestamp covering the
     // last revision covers every earlier one too.
     if let Some(last) = report.signatures.last().or(report.preparer.as_ref()) {
         lines.push(Line::Text(match &last.existed_before {
+            Some(e) if approved => format!(
+                "Times of signatures and approvals: all signatures and approvals in this \
+                 document existed before {} (trusted timestamp, {})",
+                human_time(&e.time),
+                tsa_label(&e.tsa_name)
+            ),
+            None if approved => "Times of signatures and approvals: no trusted timestamp yet; the \
+                                 times below are the signers' and approvers' device clocks, not \
+                                 independently confirmed"
+                .into(),
             Some(e) => format!(
                 "Signing times: all signatures in this document existed before {} (trusted \
                  timestamp, {})",
@@ -168,14 +192,25 @@ pub fn render_named(report: &VerificationReport, product: &str) -> Vec<u8> {
         lines.push(Line::Blank);
     }
 
-    lines.push(Line::Heading("Signers".into()));
+    lines.push(Line::Heading(
+        if approvals {
+            "Signers and approvers"
+        } else {
+            "Signers"
+        }
+        .into(),
+    ));
     if let Some(env) = env {
         for (i, s) in env.signers.iter().enumerate() {
+            // A group's slot has a name and no address of its own.
+            let handle = match s.group_name() {
+                Some(_) if s.handle.trim().is_empty() => String::new(),
+                _ => format!(" <{}>", s.handle),
+            };
             lines.push(Line::Text(format!(
-                "{}. {} <{}>{} - order {} - {:?}",
+                "{}. {}{handle}{} - order {} - {:?}",
                 i + 1,
                 s.name,
-                s.handle,
                 if s.role.is_empty() {
                     String::new()
                 } else {
@@ -184,6 +219,16 @@ pub fn render_named(report: &VerificationReport, product: &str) -> Vec<u8> {
                 s.order,
                 s.status
             )));
+            if s.action == SlotAction::Approve {
+                lines.push(Line::Text("   Asked to approve, not to sign".into()));
+            }
+            if let Some(list) = &s.identity_policy.allowed_emails {
+                lines.push(Line::Text(format!(
+                    "   A group: any one of {} listed {} could act",
+                    list.len(),
+                    if list.len() == 1 { "person" } else { "people" }
+                )));
+            }
             if let Some(st) = report.signatures.iter().find(|x| x.signer_id == s.id) {
                 push_status(&mut lines, st, Some("   "));
             }
@@ -202,7 +247,7 @@ pub fn render_named(report: &VerificationReport, product: &str) -> Vec<u8> {
             lines.push(Line::Text(format!(
                 "PAdES level: {} - {}",
                 report.pades_level,
-                pades_level_meaning(&report.pades_level)
+                pades_level_meaning(&report.pades_level, approved)
             )));
         }
         for d in &report.document_timestamps {
@@ -240,7 +285,12 @@ pub fn render_named(report: &VerificationReport, product: &str) -> Vec<u8> {
     }
 
     if let Some(env) = env {
-        let filled: Vec<_> = env.fields.iter().filter(|f| f.value.is_some()).collect();
+        // A payment's value is a record of its own, in words below.
+        let filled: Vec<_> = env
+            .fields
+            .iter()
+            .filter(|f| f.value.is_some() && f.field_type != crate::model::FieldType::Payment)
+            .collect();
         if !filled.is_empty() {
             lines.push(Line::Heading("Field values".into()));
             for f in filled {
@@ -259,6 +309,17 @@ pub fn render_named(report: &VerificationReport, product: &str) -> Vec<u8> {
 
         if let Some(form) = &report.form {
             push_form(&mut lines, env, form);
+        }
+
+        // Payments (envelope schema 18). Never "paid": the charge happens after signing.
+        if !report.payments.is_empty() {
+            lines.push(Line::Heading("Payments".into()));
+            for p in &report.payments {
+                let who = env.signers.iter().find(|s| s.id == p.signer);
+                let who = who.map_or(p.signer.as_str(), |s| s.name.as_str());
+                lines.extend(p.describe(who).into_iter().map(Line::Text));
+            }
+            lines.push(Line::Blank);
         }
 
         lines.push(Line::Heading("Audit trail".into()));
@@ -376,9 +437,10 @@ fn tsa_label(name: &str) -> &str {
     }
 }
 
-/// What a PAdES level means for the reader.
-fn pades_level_meaning(level: &str) -> &'static str {
-    match level {
+/// What a PAdES level means for the reader; `approved` when the document holds an approval, which
+/// the words then name beside the signatures.
+fn pades_level_meaning(level: &str, approved: bool) -> String {
+    let meaning = match level {
         "B-T" => "every signature has trusted time evidence",
         "B-LT" => {
             "every signature has trusted time evidence, and the document holds what is needed to \
@@ -389,6 +451,24 @@ fn pades_level_meaning(level: &str) -> &'static str {
              check it without the authorities, and a document timestamp seals that"
         }
         _ => "no signature has trusted time evidence",
+    };
+    if approved {
+        meaning
+            .replacen("every signature has", "every signature and approval has", 1)
+            .replacen("no signature has", "no signature or approval has", 1)
+    } else {
+        meaning.into()
+    }
+}
+
+/// How the person confirmed who they are, in the hosted certificate's words: "Email code",
+/// "Verified with Google + phone code". `None` when the verifier accepted no evidence.
+fn method_used(basis: &[Basis]) -> Option<String> {
+    let phone = basis.iter().any(|b| b.method == Method::Phone);
+    match basis.iter().find(|b| b.method != Method::Phone) {
+        Some(b) if phone => Some(format!("{} + phone code", b.method_used())),
+        Some(b) => Some(b.method_used()),
+        None => basis.first().map(Basis::method_used),
     }
 }
 
@@ -408,12 +488,16 @@ fn push_status(lines: &mut Vec<Line>, s: &SignatureStatus, indent: Option<&str>)
             }
         )
     };
+    let approval = s.kind == RecordKind::Approved.as_str();
     lines.push(Line::Text(format!(
         "{ind}{}: {} - {}",
         s.kind,
         if s.valid { "VALID" } else { "NOT VALID" },
         who
     )));
+    if !s.group.is_empty() {
+        lines.push(Line::Text(format!("{ind}For the group: {}", s.group)));
+    }
     // Someone acted for that person (the token's RFC 8693 `act`): the app it went through, as
     // the same provider states it.
     if let Some(a) = &s.idp_actor {
@@ -422,6 +506,9 @@ fn push_status(lines: &mut Vec<Line>, s: &SignatureStatus, indent: Option<&str>)
             a.name.as_deref().unwrap_or(&a.sub),
             a.sub
         )));
+    }
+    if let Some(method) = method_used(&s.basis) {
+        lines.push(Line::Text(format!("{ind}Method used: {method}")));
     }
     // The level the verifier computed, and the evidence it rests on in plain words.
     if let Some(level) = s.level {
@@ -434,6 +521,7 @@ fn push_status(lines: &mut Vec<Line>, s: &SignatureStatus, indent: Option<&str>)
     }
     let clock = match (&s.timestamp, s.time_source.as_str()) {
         (Some(t), "tsa") => format!("trusted timestamp, {}", tsa_label(&t.tsa_name)),
+        _ if approval => "approver's device clock, not independently confirmed".into(),
         _ => "signer's device clock, not independently confirmed".into(),
     };
     lines.push(Line::Text(format!(
@@ -464,7 +552,8 @@ fn push_status(lines: &mut Vec<Line>, s: &SignatureStatus, indent: Option<&str>)
     }
     if let (Some(date), Some(time)) = (s.local_signed_at.get(..10), s.local_signed_at.get(11..16)) {
         lines.push(Line::Text(format!(
-            "{ind}Signer's local time: {date} {time} (UTC{})",
+            "{ind}{} local time: {date} {time} (UTC{})",
+            if approval { "Approver's" } else { "Signer's" },
             s.utc_offset
         )));
     }
@@ -671,6 +760,7 @@ mod tests {
             name: None,
             condition: None,
             prefill: None,
+            payment: None,
         };
         let usd = NumberFormat {
             decimals: 2,

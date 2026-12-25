@@ -161,6 +161,7 @@ fn captioned_appearance(name: &str) -> SignAppearance {
             signer_name: name.to_string(),
             code: "deadbeef".into(),
             signed_at: "2026-06-24 18:00 UTC".into(),
+            approval: false,
             issuer: "google".into(),
             look: Default::default(),
         }),

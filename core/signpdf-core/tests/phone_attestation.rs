@@ -15,8 +15,8 @@ use signpdf_core::phone::{commitment_of, PHONE_ATTESTATION_TYP};
 use signpdf_core::workflow::testing::sign_malicious;
 use signpdf_core::workflow::{SignRequest, VerificationReport};
 use signpdf_core::{
-    compute_nonce, container, prepare, read_envelope, sign, verify, Level, Method, SigningOrder,
-    TrustStore, LIVE_SCHEMA_VERSION, SCHEMA_VERSION,
+    compute_nonce, container, prepare, read_envelope, schema, sign, verify, Level, Method,
+    SigningOrder, TrustStore, LIVE_SCHEMA_VERSION,
 };
 
 const EMAIL: &str = "alice@example.com";
@@ -112,7 +112,7 @@ fn assert_not_counted(report: &VerificationReport, why: &str) {
 fn a_phone_slot_is_written_as_version_17_and_only_it() {
     let prepared = prepared_phone();
     assert_eq!(read_envelope(&prepared).unwrap().schema_version, 17);
-    assert_eq!(SCHEMA_VERSION, 17);
+    assert_eq!(schema::PHONE_FROM, 17);
     let pdf = container::make_sample_pdf("NDA");
     let (k, req) = two_signer_request(&pdf);
     let plain = prepare(&pdf, &req, &k).unwrap();

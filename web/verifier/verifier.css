@@ -91,9 +91,9 @@ button:disabled { opacity: 0.5; cursor: default; }
 .verdict.bad { background: var(--bad-bg); color: var(--bad); }
 .verdict.test { background: var(--warn-bg); color: var(--warn); border: 2px dashed currentColor; }
 .verdict.test strong { display: block; font-size: 1.15em; }
-.revisions, .audit, .documents { padding-left: 20px; }
+.revisions, .audit, .documents, .payments { padding-left: 20px; }
 .documents { margin: 4px 0 8px; }
-.revisions li { margin-bottom: 10px; }
+.revisions li, .payments li { margin-bottom: 10px; }
 .tag {
   display: inline-block;
   border-radius: 6px;

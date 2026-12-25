@@ -73,6 +73,12 @@ criteria = "safe-to-deploy"
 version = "0.17.0"
 notes = "No unsafe code. Verification read in full: Signature::from_scalars refuses r or s of zero or not below n, verify_prehashed refuses high s where the curve asks for it, computes u1 = z/s and u2 = r/s, and compares r with x(u1 G + u2 Q) mod n (the identity gives x = 0, which never equals a non-zero r); bytes2scalar truncates the digest to the order's bit length as SEC 1 requires. DER signature parsing goes through der. No build script or I/O. Reviewed with Claude Code (AI-assisted), 2026-11-18: every unsafe block, build-time code and I/O, and panics reachable from untrusted input; not a review of cryptographic correctness, which the engine's own test vectors cover."
 
+[[audits.ecdsa]]
+who = "Sovrasign <23560268+ffrachon@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.17.0 -> 0.17.1"
+notes = "The whole difference read: the digest is now turned into a scalar by bits2uint, which keeps the leftmost bits of the curve order's length (SEC 1, FIPS 186-5); it differs from before only for an order that is not a whole number of bytes (P-521), and shifts by zero bits for P-256 and P-384. The x coordinate that gives r is still reduced by bytes2scalar, as before, and the RFC 6979 nonce code is unchanged. Hex signature parsing returns an error instead of a panic when the split falls inside a character. No unsafe code, build script or I/O. 0.17.0 was yanked for the P-521 defect. Reviewed with Claude Code (AI-assisted), 2026-12-23; not a review of cryptographic correctness, which the engine's own test vectors cover."
+
 [[audits.elliptic-curve]]
 who = "Sovrasign <23560268+ffrachon@users.noreply.github.com>"
 criteria = "safe-to-deploy"

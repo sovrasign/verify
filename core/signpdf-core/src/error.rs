@@ -47,13 +47,18 @@ pub enum SignPdfError {
     )]
     UnsupportedSchemaVersion { found: u64, newest: u32 },
 
+    /// A payment field's terms, amount or value were refused ([`crate::payment`]).
+    #[error("payment error: {0} ({})", .0.code)]
+    Payment(#[from] crate::payment::PaymentError),
+
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
 
 impl SignPdfError {
     /// A stable code for the kind of error, in `snake_case` (a code of
-    /// [`crate::messages::CODES`], of severity `refusal`), which hosts translate. The message
+    /// [`crate::messages::CODES`], of severity `refusal`; for a payment, the code of the rule
+    /// that is broken), which hosts translate. The message
     /// ([`std::fmt::Display`]) stays in English and gives the detail.
     pub fn code(&self) -> &'static str {
         use crate::messages as m;
@@ -70,6 +75,7 @@ impl SignPdfError {
             SignPdfError::Keystore(_) => m::ERR_KEYSTORE,
             SignPdfError::TooLarge(_) => m::ERR_TOO_LARGE,
             SignPdfError::UnsupportedSchemaVersion { .. } => m::ERR_UNSUPPORTED_VERSION,
+            SignPdfError::Payment(e) => return e.code,
             SignPdfError::Io(_) => m::ERR_IO,
         };
         c.code

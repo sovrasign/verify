@@ -169,6 +169,7 @@ fn two_signer_request(pdf: &[u8]) -> (KeyPair, PrepareRequest) {
                 handle: "alice@example.com".into(),
                 role: "Disclosing Party".into(),
                 order: 1,
+                action: Default::default(),
                 identity_policy: consumer_policy("alice@example.com"),
             },
             SignerSpec {
@@ -177,6 +178,7 @@ fn two_signer_request(pdf: &[u8]) -> (KeyPair, PrepareRequest) {
                 handle: "bob@example.com".into(),
                 role: "Receiving Party".into(),
                 order: 2,
+                action: Default::default(),
                 identity_policy: consumer_policy("bob@example.com"),
             },
         ],
@@ -207,6 +209,7 @@ fn two_signer_request(pdf: &[u8]) -> (KeyPair, PrepareRequest) {
                 name: None,
                 condition: None,
                 prefill: None,
+                payment: None,
             },
             Field {
                 id: "f2".into(),
@@ -234,6 +237,7 @@ fn two_signer_request(pdf: &[u8]) -> (KeyPair, PrepareRequest) {
                 name: None,
                 condition: None,
                 prefill: None,
+                payment: None,
             },
         ],
         policy: Policy {

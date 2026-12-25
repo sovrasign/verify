@@ -332,8 +332,9 @@ pub unsafe extern "C" fn signpdf_prepare(
     })())
 }
 
-/// Sign (or decline) a prepared PDF. Inputs: the PDF, a JSON `SignRequest` (with the signer's ID
-/// token; the slot is resolved from the identity) and `{"handle": "…"}`. Result: the signed PDF
+/// Sign, approve or decline a prepared PDF. Inputs: the PDF, a JSON `SignRequest` (with the
+/// signer's ID token; the slot is resolved from the identity; `"approve": true` for a slot whose
+/// `action` is `approve`) and `{"handle": "…"}`. Result: the signed PDF
 /// bytes (one new incremental revision). On an envelope whose policy requires signature
 /// timestamps, the signature has room for one: add it with [`signpdf_timestamp_request`] and
 /// [`signpdf_add_timestamp`].
@@ -1198,6 +1199,75 @@ mod tests {
         let report = json_result();
         assert_eq!(report["valid"], true, "{report:#}");
         assert_eq!(report["complete"], true);
+    }
+
+    /// A group's approval, then a signature: the browser's request says which, and the engine
+    /// refuses the one the slot does not take.
+    #[test]
+    fn a_group_approves_over_the_abi() {
+        let source = signpdf_core::container::make_sample_pdf("WASM approval test");
+        let (key, nonce) = new_key(&source);
+        let (id_token, idp_jwk) = login("preparer@example.com", &nonce);
+        let request = serde_json::to_vec(&serde_json::json!({
+            "title": "WASM approval",
+            "signers": [
+                {
+                    "id": "a1", "name": "Finance team", "handle": "", "role": "Approver",
+                    "order": 1, "action": "approve",
+                    "identity_policy": {
+                        "allowed_issuers": [ISSUER], "min_level": "L1",
+                        "allowed_emails": ["dora@example.com", "dan@example.com"],
+                    },
+                },
+                signer("s1", "alice@example.com", 2),
+            ],
+            "fields": [field("f1", "s1")],
+            "policy": { "signing_order": "sequential", "allowed_signature_types": ["PAdES"] },
+            "id_token": id_token, "idp_jwk": idp_jwk, "audience": AUDIENCE,
+            "allowed_issuers": [ISSUER],
+        }))
+        .unwrap();
+        assert_eq!(
+            call3(signpdf_prepare, &source, &request, &key),
+            OK,
+            "{}",
+            String::from_utf8_lossy(&result())
+        );
+        let mut doc = result();
+        for (email, approve) in [("dan@example.com", true), ("alice@example.com", false)] {
+            let (key, nonce) = new_key(&doc);
+            let (id_token, idp_jwk) = login(email, &nonce);
+            let act = |approve: bool| {
+                let req = serde_json::to_vec(&serde_json::json!({
+                    "id_token": id_token, "idp_jwk": idp_jwk, "audience": AUDIENCE,
+                    "allowed_issuers": [ISSUER], "approve": approve,
+                }))
+                .unwrap();
+                let status = call3(signpdf_sign, &doc, &req, &key);
+                (status, result())
+            };
+            let (status, message) = act(!approve);
+            assert_ne!(status, OK);
+            let message = String::from_utf8_lossy(&message).into_owned();
+            assert!(message.contains("(action_mismatch)"), "{message}");
+            let (status, next) = act(approve);
+            assert_eq!(status, OK, "{}", String::from_utf8_lossy(&next));
+            doc = next;
+        }
+        let mut trust = TrustStore::empty();
+        trust.add_jwks(ISSUER, &shared_es256().jwks());
+        trust.add_audience(ISSUER, AUDIENCE);
+        let trust = trust.to_json().unwrap().into_bytes();
+        let code = unsafe { signpdf_verify(doc.as_ptr(), doc.len(), trust.as_ptr(), trust.len()) };
+        assert_eq!(code, OK);
+        let report = json_result();
+        assert_eq!(report["valid"], true, "{report:#}");
+        assert_eq!(report["complete"], true);
+        assert_eq!(report["signatures"][0]["kind"], "approved");
+        assert_eq!(report["signatures"][0]["group"], "Finance team");
+        assert_eq!(report["signatures"][0]["idp_email"], "dan@example.com");
+        assert_eq!(report["signatures"][1]["kind"], "signed");
+        assert!(report["signatures"][1].get("group").is_none());
     }
 
     /// The browser's two-step B-T signature over the ABI, with the engine's test TSA.

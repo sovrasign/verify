@@ -21,8 +21,8 @@ use signpdf_core::workflow::{
     verify, SignRequest, VerificationReport,
 };
 use signpdf_core::{
-    container, FieldType, IdentityPolicy, Jwk, KeyWindow, PinnedKey, SigningOrder, SubjectPin,
-    TimestampPolicy, TrustStore, TrustedAttestor,
+    container, FieldType, IdentityPolicy, Jwk, KeyWindow, PinnedKey, SigningOrder, SlotAction,
+    SubjectPin, TimestampPolicy, TrustStore, TrustedAttestor,
 };
 
 const TENANT: &str = "0f0e0d0c-0b0a-4908-8706-050403020100";
@@ -110,6 +110,8 @@ struct World {
 
 struct Terms {
     s1: IdentityPolicy,
+    /// What completes `s1` (envelope schema 19).
+    s1_action: SlotAction,
     s2: IdentityPolicy,
     timestamps: TimestampPolicy,
     opening: Option<OpeningTerms>,
@@ -119,6 +121,7 @@ impl Default for Terms {
     fn default() -> Self {
         Terms {
             s1: consumer_policy("alice@example.com"),
+            s1_action: SlotAction::Sign,
             s2: consumer_policy("bob@example.com"),
             timestamps: TimestampPolicy::Required,
             opening: Some(OpeningTerms {
@@ -138,6 +141,7 @@ fn world(terms: Terms) -> World {
     let pdf = container::make_sample_pdf("Opening test");
     let mut s1 = spec("s1", "Alice", "alice@example.com", 1);
     s1.identity_policy = terms.s1;
+    s1.action = terms.s1_action;
     let mut s2 = spec("s2", "Bob", "bob@example.com", 2);
     s2.identity_policy = terms.s2;
     let (pkey, mut req) = prepare_request(
@@ -475,6 +479,85 @@ fn a_decline_confirmed_at_opening_verifies() {
     assert!(r.signatures[0].valid, "{:?}", r.messages);
     assert_eq!(r.signatures[0].binding.mode, BINDING_OPENING_V1);
     signer_increment_check(&signed, 0).unwrap();
+}
+
+/// Envelope schema 19: an approver of a group confirms `approve` at opening.
+fn approver_world() -> World {
+    world(Terms {
+        s1: IdentityPolicy {
+            required_email: None,
+            allowed_emails: Some(vec!["amy@example.com".into(), "alice@example.com".into()]),
+            ..consumer_policy("")
+        },
+        s1_action: SlotAction::Approve,
+        ..Default::default()
+    })
+}
+
+/// `email` acts in slot `s1` of [`approver_world`], with a manifest that names `action`.
+fn acts_at_opening(
+    w: &World,
+    email: &str,
+    action: IntentAction,
+    approve: bool,
+) -> signpdf_core::Result<VerificationReport> {
+    let key = KeyPair::generate();
+    let tw = Tweaks::default();
+    let mut p = parts(w, "s1", email, &key.public_sec1(), &tw);
+    let values = SignRequest {
+        approve: action == IntentAction::Approve,
+        ..values_only()
+    };
+    let input = opening_input(w, &mut p, &values, action, &tw);
+    let req = SignRequest {
+        approve,
+        ..alice_request(input)
+    };
+    let signed = stamp_at(w, &sign_for_timestamp(&w.prepared, &key, &req)?, p.s);
+    signer_increment_check(&signed, 0).unwrap();
+    let (_, intent, _) = intent_digest_of_revision(&signed, 0).unwrap();
+    assert_eq!(intent, p.claims.unwrap().intent_sha256);
+    verify(&signed, &w.trust)
+}
+
+#[test]
+fn an_approval_for_a_group_confirmed_at_opening_verifies() {
+    let w = approver_world();
+    for email in ["alice@example.com", "amy@example.com"] {
+        let r = acts_at_opening(&w, email, IntentAction::Approve, true).unwrap();
+        let s = &r.signatures[0];
+        assert!(s.valid, "{:?}", r.messages);
+        assert_eq!(s.kind, "approved");
+        assert_eq!(s.idp_email, email);
+        assert!(!s.group.is_empty());
+        assert_eq!(s.binding.mode, BINDING_OPENING_V1);
+    }
+}
+
+#[test]
+fn a_confirmation_at_opening_never_changes_the_action_or_the_list() {
+    let w = approver_world();
+    let alice = "alice@example.com";
+    // A confirmation to sign does not approve, nor does one to approve sign.
+    for (action, approve) in [
+        (IntentAction::Sign, true),
+        (IntentAction::Sign, false),
+        (IntentAction::Approve, false),
+        (IntentAction::Decline, true),
+    ] {
+        assert!(
+            acts_at_opening(&w, alice, action, approve).is_err(),
+            "{action:?} {approve}"
+        );
+    }
+    // Someone outside the list, confirmed by the service.
+    assert!(acts_at_opening(&w, "eve@example.com", IntentAction::Approve, true).is_err());
+    // A slot that signs takes no confirmation to approve.
+    let w = world(Terms::default());
+    for approve in [true, false] {
+        assert!(acts_at_opening(&w, alice, IntentAction::Approve, approve).is_err());
+    }
+    assert!(acts_at_opening(&w, alice, IntentAction::Sign, false).is_ok());
 }
 
 #[test]

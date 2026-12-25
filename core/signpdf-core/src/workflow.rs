@@ -39,7 +39,8 @@ use crate::ltv;
 use crate::messages::{self as m, Finding, MessageCode, Severity};
 use crate::model::{
     AuditAction, AuditEntry, Envelope, EnvelopeDocument, EsignConsent, Field, FieldType, IdStamp,
-    Policy, RecordKind, SignatureRecord, Signer, SignerStatus, StampColor, TimestampPolicy,
+    Policy, RecordKind, SignatureRecord, Signer, SignerStatus, SlotAction, StampColor,
+    TimestampPolicy,
 };
 use crate::numbers::NumberFormat;
 use crate::oidc::{
@@ -51,6 +52,7 @@ use crate::pades::{
     self, AddedAnnotation, BoxLook, Dss, EmbeddedFile, FieldMark, FieldText, InkRule, PadesScan,
     PadesValidation, SignAppearance, SignOptions, SignatureCaption, StampLook, Timestamper,
 };
+use crate::payment::{self, PaymentSlot};
 use crate::schema;
 use crate::trust::{IdentityCheck, IdentityTrust, SigningTimeEvidence, TrustStore};
 use crate::util::{now_rfc3339, now_unix, rfc3339_from_unix, try_now_unix, unix_from_rfc3339};
@@ -73,6 +75,10 @@ pub struct SignerSpec {
     pub role: String,
     /// 1-based signing order. Equal orders may sign in any order among themselves.
     pub order: u32,
+    /// What completes the slot: a signature (the default), or an approval ([`SlotAction`],
+    /// envelope schema version 19). At least one slot signs.
+    #[serde(default, skip_serializing_if = "SlotAction::is_sign")]
+    pub action: SlotAction,
     /// Federated-identity policy the signer's verified ID token must satisfy (email / domain /
     /// issuer / assurance level). Defaults to "any verified identity" (`min_level` L1) when
     /// omitted.
@@ -154,6 +160,12 @@ pub struct SignRequest {
     /// (which takes no value), are filled with the signer's local signing date.
     pub field_values: Vec<(String, String)>,
     pub decline: bool,
+    /// The participant **approves** the document, in a slot that approves
+    /// ([`Signer::action`], envelope schema version 19). It says what the person agreed to do on
+    /// the host's screen: `sign` refuses an approval in a slot that signs, and a signature in a
+    /// slot that approves. False when declining, whatever the slot.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub approve: bool,
     /// Optional human-readable reason shown in the signature dictionary (and the audit log).
     pub reason: Option<String>,
     /// Optional RFC 3161 timestamp token (base64) over the **pre-signing document digest**. It
@@ -212,9 +224,11 @@ pub struct SignRequest {
     pub opening: Option<crate::opening::OpeningSigningInput>,
     /// Attestations the host obtained for this signature (envelope schema version 17), each a
     /// compact JWS, embedded as given in the signature record
-    /// ([`SignatureRecord::attestations`]): today phone attestations ([`crate::phone`]), which
-    /// let the signer fill a slot that requires a phone code. Each must carry the `nonce` of
-    /// the signer's ID token (`sign` refuses one that does not); the verifier checks the rest.
+    /// ([`SignatureRecord::attestations`]): a phone attestation ([`crate::phone`]), which lets the
+    /// signer fill a slot that requires a phone code, then, from version 18, a payment attestation
+    /// ([`crate::payment`]), which confirms the card hold of their payment field. Each must carry
+    /// the `nonce` of the signer's ID token (`sign` refuses one that does not); the verifier
+    /// checks the rest.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attestations: Vec<String>,
 }
@@ -273,11 +287,17 @@ impl TimestampStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SignatureStatus {
     pub index: u32,
-    /// `prepared`, `signed`, or `declined`.
+    /// `prepared`, `signed`, `approved` (from envelope schema version 19: an approval, never to
+    /// be shown as a signature), or `declined`.
     pub kind: String,
     /// The signer slot this revision fills (empty for the preparer).
     #[serde(default)]
     pub signer_id: String,
+    /// The group the slot stands for ([`Signer::group_name`], envelope schema version 19), when
+    /// any one address of a list could fill it: `idp_email` acted for this group. Empty
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
     pub actor_fingerprint: String,
     pub signed_at: String,
     /// Where the signing time comes from: `tsa` (trusted signature timestamp) or `device`
@@ -485,7 +505,7 @@ pub struct VerificationReport {
     /// SHA-256 (hex) of the verified document.
     #[serde(default)]
     pub document_sha256: String,
-    /// Every slot has signed.
+    /// Every slot was completed: every signer signed, and every approver approved.
     pub complete: bool,
     /// A signer declined; the envelope is void.
     #[serde(default)]
@@ -534,6 +554,11 @@ pub struct VerificationReport {
     /// preparer filled in (locked ones checked unchanged), for "Form rules checked".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<form::FormSummary>,
+    /// From envelope schema version 18: the payment of each signer who signed one, when the
+    /// document is intact. It says what was agreed and held at signing; the charge and any refund
+    /// are not in the file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub payments: Vec<payment::PaymentSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub envelope: Option<Envelope>,
 }
@@ -626,6 +651,31 @@ fn refuse_newer_envelope(source_pdf: &[u8]) -> Result<()> {
     }
 }
 
+/// Who the document was prepared for, in the preparer's audit entry: an approver is not counted as
+/// a signer. Without an approver the text is the one of every earlier version.
+fn who_acts(signers: &[SignerSpec]) -> String {
+    let approvers = signers
+        .iter()
+        .filter(|s| s.action == SlotAction::Approve)
+        .count();
+    let to_sign = signers.len() - approvers;
+    match approvers {
+        0 => format!("{to_sign} signer(s)"),
+        n => format!("{to_sign} signer(s) and {n} approver(s)"),
+    }
+}
+
+/// The role that decides whether a slot can pay ([`PaymentSlot::role`]): the slot's own up to
+/// envelope schema version 18, and none from 19 (`by_action`), where only the slot's action
+/// decides and [`check_slot_actions`] refuses an approver's payment field.
+fn payer_role(role: &str, by_action: bool) -> &str {
+    if by_action {
+        ""
+    } else {
+        role
+    }
+}
+
 /// Validate a prepare request against the source document.
 fn validate_prepare_request(source_pdf: &[u8], request: &PrepareRequest) -> Result<()> {
     let wf = |m: String| Err(SignPdfError::Workflow(m));
@@ -634,13 +684,39 @@ fn validate_prepare_request(source_pdf: &[u8], request: &PrepareRequest) -> Resu
     let pages = geometry.len() as u32;
     documents::check_index(&request.documents, pages)
         .map_err(|e| SignPdfError::Workflow(format!("the documents index is not valid: {e}")))?;
+    // Payments first: a broken payment is refused with its own code.
+    let by_action = request
+        .signers
+        .iter()
+        .any(|s| s.action != SlotAction::Sign || s.identity_policy.allowed_emails.is_some());
+    let slots: Vec<PaymentSlot<'_>> = request
+        .signers
+        .iter()
+        .map(|s| PaymentSlot {
+            id: &s.id,
+            order: s.order,
+            role: payer_role(&s.role, by_action),
+        })
+        .collect();
+    payment::check_payment_fields(
+        &request.fields,
+        &slots,
+        request.policy.signing_order,
+        request.test,
+    )?;
     check_prepared_terms(
         &PreparedTerms {
             title: &request.title,
             signers: request
                 .signers
                 .iter()
-                .map(|s| (s.id.as_str(), s.order))
+                .map(|s| SlotTerms {
+                    id: &s.id,
+                    name: &s.name,
+                    order: s.order,
+                    action: s.action,
+                    policy: &s.identity_policy,
+                })
                 .collect(),
             fields: &request.fields,
             signing_order: request.policy.signing_order,
@@ -651,6 +727,12 @@ fn validate_prepare_request(source_pdf: &[u8], request: &PrepareRequest) -> Resu
         &geometry,
     )
     .map_err(SignPdfError::Workflow)?;
+    for f in &request.fields {
+        if let Some(p) = &f.prefill {
+            crate::formats::refuse_card_number(f.field_type, &p.value)
+                .map_err(|e| card_number_refused(&f.id, e))?;
+        }
+    }
     // Rules of this build and this moment: checked when preparing, not when verifying.
     for s in &request.signers {
         if let Err(e) = s.identity_policy.fillable_by_this_build() {
@@ -671,11 +753,27 @@ fn validate_prepare_request(source_pdf: &[u8], request: &PrepareRequest) -> Resu
     Ok(())
 }
 
+/// The refusal of a card number typed into field `fid`. The value is not repeated.
+fn card_number_refused(fid: &str, e: crate::FormatError) -> SignPdfError {
+    SignPdfError::Workflow(format!(
+        "field {fid} does not take this value ({}): a card number does not belong in a document",
+        e.code()
+    ))
+}
+
+/// What [`check_prepared_terms`] reads of a slot.
+struct SlotTerms<'a> {
+    id: &'a str,
+    name: &'a str,
+    order: u32,
+    action: SlotAction,
+    policy: &'a IdentityPolicy,
+}
+
 /// The prepared terms [`check_prepared_terms`] holds to the rules.
 struct PreparedTerms<'a> {
     title: &'a str,
-    /// Each slot's id and order.
-    signers: Vec<(&'a str, u32)>,
+    signers: Vec<SlotTerms<'a>>,
     fields: &'a [Field],
     signing_order: crate::model::SigningOrder,
     service_link: Option<&'a str>,
@@ -691,7 +789,13 @@ impl<'a> PreparedTerms<'a> {
             signers: env
                 .signers
                 .iter()
-                .map(|s| (s.id.as_str(), s.order))
+                .map(|s| SlotTerms {
+                    id: &s.id,
+                    name: &s.name,
+                    order: s.order,
+                    action: s.action,
+                    policy: &s.identity_policy,
+                })
                 .collect(),
             fields: &env.fields,
             signing_order: env.policy.signing_order,
@@ -707,7 +811,8 @@ impl<'a> PreparedTerms<'a> {
 /// anything there): a title, at least one slot, unique non-empty slot ids with 1-based orders,
 /// unique field ids on known slots and on the document's visible pages, no pre-filled value,
 /// field settings that suit their types, radio groups held by one signer, formulas over the
-/// same or earlier signers' inputs, and a usable service link and 'verify at' address. Rules
+/// same or earlier signers' inputs, a usable service link and 'verify at' address, and, from
+/// version 19, the rules on approvers and allowed addresses ([`check_slot_actions`]). Rules
 /// that depend on this build or on the current time (an identity policy this build can fill, an
 /// expiry still ahead) are checked when preparing only.
 fn check_prepared_terms(
@@ -722,7 +827,7 @@ fn check_prepared_terms(
         return Err("at least one signer is required".into());
     }
     let mut ids: Vec<&str> = Vec::new();
-    for &(id, order) in &terms.signers {
+    for &SlotTerms { id, order, .. } in &terms.signers {
         if id.trim().is_empty() {
             return Err("every signer needs a non-empty id".into());
         }
@@ -734,6 +839,7 @@ fn check_prepared_terms(
         }
         ids.push(id);
     }
+    check_slot_actions(terms)?;
     let mut field_ids: Vec<&str> = Vec::new();
     for f in terms.fields {
         if field_ids.contains(&f.id.as_str()) {
@@ -913,7 +1019,7 @@ fn check_prepared_terms(
     // signer, every option of a choice they read given a number, no loops.
     formula::check_formula_fields(
         terms.fields,
-        |id| terms.signers.iter().find(|s| s.0 == id).map(|s| s.1),
+        |id| terms.signers.iter().find(|s| s.id == id).map(|s| s.order),
         terms.signing_order,
     )
     .map_err(|e| format!("{e} ({})", e.code))?;
@@ -921,7 +1027,7 @@ fn check_prepared_terms(
     // without loops (formulas included), prefilled values the fields take.
     form::check_form(
         terms.fields,
-        |id| terms.signers.iter().find(|s| s.0 == id).map(|s| s.1),
+        |id| terms.signers.iter().find(|s| s.id == id).map(|s| s.order),
         terms.signing_order,
         prefill_fits,
     )
@@ -934,6 +1040,78 @@ fn check_prepared_terms(
     }
     if let Some(stamp) = terms.stamp {
         check_stamp_word(&stamp.word)?;
+    }
+    Ok(())
+}
+
+/// The longest name of a group ([`Signer::group_name`]), in characters.
+pub const MAX_GROUP_NAME_CHARS: usize = 120;
+
+/// The rules of envelope schema version 19, in the prepared terms: at least one slot signs; an
+/// approver has no field that stands for a signature's initials or pays; a slot's allowed
+/// addresses follow their rules ([`IdentityPolicy::check_allowed_emails`]) and the slot names the
+/// group they stand for. Terms with neither an approver nor a list always pass.
+fn check_slot_actions(terms: &PreparedTerms<'_>) -> std::result::Result<(), String> {
+    if terms
+        .signers
+        .iter()
+        .all(|s| s.action == SlotAction::Approve)
+    {
+        return Err(format!(
+            "every slot approves, and at least one must sign ({})",
+            m::SIGNER_REQUIRED.code
+        ));
+    }
+    for f in terms.fields {
+        let approves = terms
+            .signers
+            .iter()
+            .any(|s| s.id == f.assigned_signer && s.action == SlotAction::Approve);
+        let refused = match f.field_type {
+            FieldType::Initials => "an initials",
+            FieldType::Payment => "a payment",
+            _ => continue,
+        };
+        if approves {
+            return Err(format!(
+                "field {} is {refused} field, which approver '{}' cannot have ({})",
+                f.id,
+                f.assigned_signer,
+                m::APPROVER_FIELD.code
+            ));
+        }
+    }
+    for s in &terms.signers {
+        let refuse = |why: String| {
+            Err(format!(
+                "slot '{}' {why} ({})",
+                s.id,
+                m::ALLOWED_EMAILS_INVALID.code
+            ))
+        };
+        if let Err(why) = s.policy.check_allowed_emails() {
+            return refuse(why);
+        }
+        if s.policy.allowed_emails.is_none() {
+            continue;
+        }
+        if s.name.trim().is_empty() {
+            return refuse("has a list of allowed addresses and no name for the group".into());
+        }
+        if s.name.chars().count() > MAX_GROUP_NAME_CHARS {
+            return refuse(format!(
+                "names its group in more than {MAX_GROUP_NAME_CHARS} characters"
+            ));
+        }
+        if s.name
+            .chars()
+            .any(|c| c.is_control() || documents::is_bidi_control(c) || documents::is_invisible(c))
+        {
+            return refuse("has a control or invisible character in its group's name".into());
+        }
+        if s.name.chars().all(documents::shows_nothing) {
+            return refuse("names its group with characters that show nothing".into());
+        }
     }
     Ok(())
 }
@@ -1158,6 +1336,7 @@ fn prepare_inner(
             handle: s.handle.clone(),
             role: s.role.clone(),
             order: s.order,
+            action: s.action,
             status: SignerStatus::Pending,
             identity_policy: s.identity_policy.clone(),
             public_key: None,
@@ -1166,51 +1345,63 @@ fn prepare_inner(
         .collect();
 
     let now = now_rfc3339();
-    let mut envelope = Envelope {
-        // A live document keeps version 14, byte for byte what earlier builds wrote; only a test
-        // document needs version 15, only a document with smart fields version 16, and only one
-        // with a slot that requires a phone code version 17 ([`LIVE_SCHEMA_VERSION`]), which
-        // older verifiers refuse rather than misread.
-        schema_version: if request.signers.iter().any(|s| {
-            s.identity_policy
-                .required_methods
-                .contains(&oidc::Method::Phone)
-        }) {
-            schema::PHONE_FROM
-        } else if request.fields.iter().any(form::uses_smart_fields) {
-            schema::SMART_FIELDS_FROM
-        } else if request.test {
-            TEST_SCHEMA_VERSION
-        } else {
-            LIVE_SCHEMA_VERSION
-        },
-        envelope_id: crypto::random_id(),
-        title: request.title.clone(),
-        created_by: identity.email.clone(),
-        created_at: now.clone(),
-        created_by_pubkey: preparer_key.public_b64(),
-        created_by_id_token: request.id_token.clone(),
-        created_by_idp_jwk: request.idp_jwk.clone(),
-        created_by_issuer: identity.issuer.clone(),
-        created_by_email: identity.email.clone(),
-        created_by_audience: request.audience.clone(),
-        source_digest,
-        source_len: source_pdf.len() as u64,
-        documents: request.documents.clone(),
-        signers,
-        fields: request.fields.clone(),
-        policy: request.policy.clone(),
-        signatures: Vec::new(),
-        audit_log: Vec::new(),
-        service_link: request.service_link.clone(),
-        verify_at: request.verify_at.clone(),
-        // Every envelope this build prepares is of version 14 or 15: the signers choose their
-        // initials (`signer-v1`, from version 12).
-        initials_rule: Some(InitialsRule::SignerV1),
-        stamp: request.stamp.clone(),
-        opening: request.opening.clone(),
-        test: request.test,
-    };
+    let mut envelope =
+        Envelope {
+            // A live document keeps version 14, byte for byte what earlier builds wrote; only a test
+            // document needs version 15, only a document with smart fields version 16, only one with a
+            // slot that requires a phone code version 17, only one with a payment field version 18,
+            // and only one with an approver or a slot's allowed addresses version 19
+            // ([`LIVE_SCHEMA_VERSION`]), which older verifiers refuse rather than misread.
+            schema_version: if request.signers.iter().any(|s| {
+                s.action == SlotAction::Approve || s.identity_policy.allowed_emails.is_some()
+            }) {
+                schema::APPROVAL_FROM
+            } else if request
+                .fields
+                .iter()
+                .any(|f| f.field_type == FieldType::Payment)
+            {
+                schema::PAYMENT_FROM
+            } else if request.signers.iter().any(|s| {
+                s.identity_policy
+                    .required_methods
+                    .contains(&oidc::Method::Phone)
+            }) {
+                schema::PHONE_FROM
+            } else if request.fields.iter().any(form::uses_smart_fields) {
+                schema::SMART_FIELDS_FROM
+            } else if request.test {
+                TEST_SCHEMA_VERSION
+            } else {
+                LIVE_SCHEMA_VERSION
+            },
+            envelope_id: crypto::random_id(),
+            title: request.title.clone(),
+            created_by: identity.email.clone(),
+            created_at: now.clone(),
+            created_by_pubkey: preparer_key.public_b64(),
+            created_by_id_token: request.id_token.clone(),
+            created_by_idp_jwk: request.idp_jwk.clone(),
+            created_by_issuer: identity.issuer.clone(),
+            created_by_email: identity.email.clone(),
+            created_by_audience: request.audience.clone(),
+            source_digest,
+            source_len: source_pdf.len() as u64,
+            documents: request.documents.clone(),
+            signers,
+            fields: request.fields.clone(),
+            policy: request.policy.clone(),
+            signatures: Vec::new(),
+            audit_log: Vec::new(),
+            service_link: request.service_link.clone(),
+            verify_at: request.verify_at.clone(),
+            // Every envelope this build prepares is of version 14 or 15: the signers choose their
+            // initials (`signer-v1`, from version 12).
+            initials_rule: Some(InitialsRule::SignerV1),
+            stamp: request.stamp.clone(),
+            opening: request.opening.clone(),
+            test: request.test,
+        };
     tamper(&mut envelope);
 
     let actor_name = display_name(&identity);
@@ -1219,13 +1410,13 @@ fn prepare_inner(
         preparer_key,
         &actor_name,
         &format!(
-            "prepared '{}'{} for {} signer(s); preparer verified as {} via {}",
+            "prepared '{}'{} for {}; preparer verified as {} via {}",
             request.title,
             match request.documents.len() {
                 0 | 1 => String::new(),
                 n => format!(" ({n} documents)"),
             },
-            request.signers.len(),
+            who_acts(&request.signers),
             identity.email,
             identity.issuer,
         ),
@@ -1853,7 +2044,15 @@ fn sign_at(
         }
         Some(input) => opening_flow::opening_signer(pdf, &env, request, input, signer_key)?,
     };
-    check_signing_attestations(&env, request, &proof.id_token)?;
+    check_signing_attestations(&env, request, &proof)?;
+    // Whoever writes a value keeps card numbers out of it; the verifier (and its rebuilding of a
+    // revision, which starts below) never judges that.
+    for (fid, value) in &request.field_values {
+        if let Some(f) = env.fields.iter().find(|f| &f.id == fid) {
+            crate::formats::refuse_card_number(f.field_type, value)
+                .map_err(|e| card_number_refused(fid, e))?;
+        }
+    }
 
     // 3. Enforce signing order against the resolved slot (equal orders may sign in any order).
     let expected = env.expected_signers();
@@ -1888,8 +2087,14 @@ fn sign_at(
 
 /// The attestations of a sign request (envelope schema 17): only in an envelope of that version,
 /// and each made for this signature: its `nonce` (read without checking its signature, which
-/// the verifier does) is the one the signer's ID token carries.
-fn check_signing_attestations(env: &Envelope, request: &SignRequest, id_token: &str) -> Result<()> {
+/// the verifier does) is the one the signer's ID token carries. From version 18 a record holds at
+/// most one phone attestation and one payment attestation, in that order, and the claims of the
+/// payment attestation are those of the payment it goes with.
+fn check_signing_attestations(
+    env: &Envelope,
+    request: &SignRequest,
+    proof: &opening_flow::SignerProof,
+) -> Result<()> {
     if request.attestations.is_empty() {
         return Ok(());
     }
@@ -1899,7 +2104,7 @@ fn check_signing_attestations(env: &Envelope, request: &SignRequest, id_token: &
             env.schema_version
         )));
     }
-    let nonce = oidc::peek_nonce(id_token);
+    let nonce = oidc::peek_nonce(&proof.id_token);
     for a in &request.attestations {
         if nonce.is_none() || crate::phone::peek_nonce(a) != nonce {
             return Err(SignPdfError::Workflow(
@@ -1907,6 +2112,54 @@ fn check_signing_attestations(env: &Envelope, request: &SignRequest, id_token: &
                     .into(),
             ));
         }
+    }
+    let kinds: Vec<bool> = request
+        .attestations
+        .iter()
+        .map(|a| payment::is_payment_attestation(a))
+        .collect();
+    if env.schema_version < schema::PAYMENT_FROM {
+        return if kinds.contains(&true) {
+            Err(SignPdfError::Workflow(format!(
+                "a version-{} envelope cannot carry a payment attestation",
+                env.schema_version
+            )))
+        } else {
+            Ok(())
+        };
+    }
+    if !matches!(kinds.as_slice(), [_] | [false, true]) {
+        return Err(SignPdfError::Workflow(
+            "a signature carries at most one phone attestation and one payment attestation, in \
+             that order"
+                .into(),
+        ));
+    }
+    if let Some(a) = request
+        .attestations
+        .last()
+        .filter(|_| kinds.last() == Some(&true))
+    {
+        let refuse = |why: String| {
+            SignPdfError::Workflow(format!("a payment attestation is refused: {why}"))
+        };
+        let (f, value) = request
+            .field_values
+            .iter()
+            .filter(|_| !request.decline)
+            .find_map(|(id, value)| {
+                env.fields
+                    .iter()
+                    .find(|f| {
+                        &f.id == id
+                            && f.field_type == FieldType::Payment
+                            && f.assigned_signer == proof.signer_id
+                    })
+                    .map(|f| (f, value))
+            })
+            .ok_or_else(|| refuse("the signer makes no payment".into()))?;
+        let expected = payment::claims_for(&env.envelope_id, f, value)?;
+        payment::claims_match(a, &expected).map_err(refuse)?;
     }
     Ok(())
 }
@@ -1929,17 +2182,15 @@ fn sign_core(
     let signer_id = proof.signer_id.clone();
     let identity = &proof.identity;
     let actor_name = display_name(identity);
-    let kind = if request.decline {
-        RecordKind::Declined
-    } else {
-        RecordKind::Signed
-    };
+    let kind = requested_kind(&env, &signer_id, request)?;
 
     let mut field_texts: Vec<FieldText> = Vec::new();
     let mut chosen_initials: Option<String> = None;
     let mut attached: Vec<EmbeddedFile> = Vec::new();
-    let drawing = signer_drawing(request, env.schema_version)?;
-    if kind == RecordKind::Signed {
+    // An approval draws no signature: what the host sends for one is left out.
+    let drawing =
+        signer_drawing(request, env.schema_version)?.filter(|_| kind != RecordKind::Approved);
+    if kind.completes() {
         if let Some(drawing) = &drawing {
             drawing.validate().map_err(SignPdfError::Workflow)?;
         }
@@ -1955,7 +2206,7 @@ fn sign_core(
                     && matches!(f.field_type, FieldType::Signature | FieldType::Initials)
                     && Some(&f.id) != primary.as_ref()
             }) {
-                f.value = Some(stamp_text(f.field_type, &actor_name, &letters, &code));
+                f.value = Some(stamp_text(f.field_type, kind, &actor_name, &letters, &code));
             }
             Ok(())
         };
@@ -1973,10 +2224,7 @@ fn sign_core(
         let slot = env.signer_mut(&signer_id).expect("resolved slot exists");
         slot.public_key = Some(signer_key.public_b64());
         slot.fingerprint = Some(signer_key.fingerprint());
-        slot.status = match kind {
-            RecordKind::Signed => SignerStatus::Signed,
-            RecordKind::Declined => SignerStatus::Declined,
-        };
+        slot.status = kind.slot_status();
     }
 
     // Record this revision. The cryptographically authoritative signature over the document
@@ -2024,31 +2272,29 @@ fn sign_core(
     } else {
         ""
     };
-    let (action, details) = match kind {
-        RecordKind::Signed => (
-            AuditAction::Signed,
-            format!(
-                "{actor_name} signed (revision {revision}); verified as {} via {}{}",
-                identity.email, identity.issuer, confirmed
-            ),
+    let details = match kind {
+        RecordKind::Signed | RecordKind::Approved => format!(
+            "{actor_name} {} (revision {revision}); verified as {} via {}{}",
+            kind.as_str(),
+            identity.email,
+            identity.issuer,
+            confirmed
         ),
-        RecordKind::Declined => (
-            AuditAction::Declined,
-            format!(
-                "{actor_name} declined to sign{}; verified as {} via {}{}",
-                request
-                    .reason
-                    .as_deref()
-                    .map(|r| format!(" ({r})"))
-                    .unwrap_or_default(),
-                identity.email,
-                identity.issuer,
-                confirmed
-            ),
+        RecordKind::Declined => format!(
+            "{actor_name} {}{}; verified as {} via {}{}",
+            declined_words(&env, &signer_id),
+            request
+                .reason
+                .as_deref()
+                .map(|r| format!(" ({r})"))
+                .unwrap_or_default(),
+            identity.email,
+            identity.issuer,
+            confirmed
         ),
     };
     env.append_audit_with_consent(
-        action,
+        kind.audit_action(),
         signer_key,
         &actor_name,
         &details,
@@ -2062,11 +2308,12 @@ fn sign_core(
     let fingerprint = signer_key.fingerprint();
     let code = fingerprint.get(..8).unwrap_or(fingerprint.as_str());
     let mut appearance = match kind {
-        RecordKind::Signed => {
+        RecordKind::Signed | RecordKind::Approved => {
             let mut appearance = appearance_for(
                 &env,
                 &signer_id,
                 identity,
+                kind,
                 request.reason.clone(),
                 code,
                 &now,
@@ -2109,6 +2356,50 @@ fn sign_core(
     redraw(&mut opts);
     pades::pades_sign_increment(digests, signer_key, &opts)
         .map_err(|e| SignPdfError::Workflow(format!("PAdES signing failed: {e}")))
+}
+
+/// The kind of the record `request` makes in slot `signer_id`: a decline, or what completes the
+/// slot. Refused when the request approves in a slot that signs, or signs in a slot that
+/// approves: what the person agreed to do is what is recorded.
+fn requested_kind(env: &Envelope, signer_id: &str, request: &SignRequest) -> Result<RecordKind> {
+    let action = env.signer(signer_id).map(|s| s.action).unwrap_or_default();
+    let refuse = |why: String| {
+        Err(SignPdfError::Workflow(format!(
+            "{why} ({})",
+            m::ACTION_MISMATCH.code
+        )))
+    };
+    match (request.decline, request.approve, action) {
+        (true, false, _) => Ok(RecordKind::Declined),
+        (true, true, _) => refuse("a request declines or approves, not both".into()),
+        (false, true, SlotAction::Approve) | (false, false, SlotAction::Sign) => {
+            Ok(action.completed_kind())
+        }
+        (false, true, SlotAction::Sign) => refuse(format!(
+            "slot '{signer_id}' asks for a signature: an approval does not complete it"
+        )),
+        (false, false, SlotAction::Approve) => refuse(format!(
+            "slot '{signer_id}' asks for an approval: a signature does not complete it"
+        )),
+    }
+}
+
+/// What a participant who declines does, in the audit sentence.
+fn declined_words(env: &Envelope, signer_id: &str) -> &'static str {
+    match env.signer(signer_id).map(|s| s.action).unwrap_or_default() {
+        SlotAction::Sign => "declined to sign",
+        SlotAction::Approve => "declined to approve",
+    }
+}
+
+/// The reason written in the signature dictionary of a revision of kind `kind`: an approval
+/// always says so first, since other PDF software calls every such revision a signature.
+fn dictionary_reason(kind: RecordKind, reason: Option<String>) -> Option<String> {
+    match (kind, reason) {
+        (RecordKind::Approved, None) => Some("Approved".into()),
+        (RecordKind::Approved, Some(r)) => Some(format!("Approved: {r}")),
+        (_, reason) => reason,
+    }
 }
 
 /// Write a signer's values into `env`: the request's field values and attachments, the choice
@@ -2247,6 +2538,7 @@ fn fill_signer_fields(
             form::CODE_HIDDEN_VALUE
         )));
     }
+    settle_payment(env, signer_id, &hidden)?;
     // Date fields left empty, and the date-signed ones, get the signer's local date: the
     // device clock moved by the UTC offset the host reported (the UTC date without one).
     let today = dates::local_date(now, request.utc_offset_minutes.unwrap_or(0))
@@ -2261,6 +2553,29 @@ fn fill_signer_fields(
     // Required fields, and one choice at most per radio group.
     check_signer_fields(env, signer_id, &hidden).map_err(SignPdfError::Workflow)?;
     Ok(attached)
+}
+
+/// Settle the payment field of signer `signer_id`, if a visible one: without a value, record that
+/// nothing was due or that an optional payment was skipped; then hold the value to its terms and
+/// the answers.
+fn settle_payment(env: &mut Envelope, signer_id: &str, hidden: &BTreeSet<String>) -> Result<()> {
+    let Some(i) = env.fields.iter().position(|f| {
+        f.assigned_signer == signer_id
+            && f.field_type == FieldType::Payment
+            && !hidden.contains(&f.id)
+    }) else {
+        return Ok(());
+    };
+    if env.fields[i].value.as_deref().is_none_or(str::is_empty) {
+        let due = payment::due_at_signing(&env.fields, &env.fields[i])?;
+        env.fields[i].value = if due.status == payment::DueStatus::Due && env.fields[i].required {
+            None // `check_value` says that the payment is missing.
+        } else {
+            Some(payment::value_for(&due, None)?)
+        };
+    }
+    payment::check_value(&env.fields, &env.fields[i])?;
+    Ok(())
 }
 
 /// Write the values the preparer filled in for signer `signer_id` ([`form::Prefill`]): a locked
@@ -2971,6 +3286,11 @@ fn verify_inner(
             );
         }
     }
+    if report.integrity_ok {
+        for f in one_person_in_two_slots(&final_env) {
+            report.record(f);
+        }
+    }
     if trust.allow_insecure_dev_issuer {
         report.record(Finding::new(
             m::INSECURE_DEV_TRUST,
@@ -2984,6 +3304,9 @@ fn verify_inner(
     if report.integrity_ok {
         report.pades_level = pades_level(&report, &ends, dss_spans_trusted).into();
         report.form = form_summary(&final_env);
+    } else {
+        // Nothing a broken document says about a payment is worth repeating.
+        report.payments.clear();
     }
     report.envelope = Some(final_env);
     Ok(finish(report, trust))
@@ -3200,8 +3523,50 @@ fn revision_name(status: &SignatureStatus) -> String {
     if status.signer_id.is_empty() {
         format!("revision {}", status.index)
     } else {
-        format!("signer '{}'", status.signer_id)
+        let who = if status.kind == RecordKind::Approved.as_str() {
+            "approver"
+        } else {
+            "signer"
+        };
+        format!("{who} '{}'", status.signer_id)
     }
+}
+
+/// A warning for each signature or approval by someone who already signed or approved in another
+/// slot, when one of the two stands for a group. A refusal completes nothing and is left out. A slot for one named person says who acts in it; a group's does not, so a
+/// reader who expects two people learns here that one did both. Allowed: the preparer may have
+/// meant it, and no list says otherwise.
+fn one_person_in_two_slots(env: &Envelope) -> Vec<Finding> {
+    let group = |r: &SignatureRecord| {
+        env.signer(&r.signer_id)
+            .is_some_and(|s| s.group_name().is_some())
+    };
+    let mut out = Vec::new();
+    for (i, r) in env.signatures.iter().enumerate() {
+        if r.kind == RecordKind::Declined {
+            continue;
+        }
+        let earlier = env.signatures[..i].iter().find(|e| {
+            e.kind != RecordKind::Declined
+                && (oidc::same_email(&e.idp_email, &r.idp_email)
+                    || (e.idp_issuer == r.idp_issuer && e.idp_subject == r.idp_subject))
+                && (group(e) || group(r))
+        });
+        if let Some(e) = earlier {
+            out.push(
+                Finding::new(
+                    m::SAME_PERSON_TWO_SLOTS,
+                    format!(
+                        "{} completed slot '{}' and slot '{}': the same address or account",
+                        r.idp_email, e.signer_id, r.signer_id
+                    ),
+                )
+                .signer(r.signer_id.clone())
+                .revision(i as u32 + 1),
+            );
+        }
+    }
+    out
 }
 
 /// Derive the headline verdict.
@@ -3438,6 +3803,39 @@ fn check_preparer_revision(
                         "the preparer revision must add exactly one signature field",
                     ));
                 }
+                let slots: Vec<PaymentSlot<'_>> = env
+                    .signers
+                    .iter()
+                    .map(|s| PaymentSlot {
+                        id: &s.id,
+                        order: s.order,
+                        role: payer_role(&s.role, env.schema_version >= schema::APPROVAL_FROM),
+                    })
+                    .collect();
+                if let Err(e) = payment::check_payment_fields(
+                    &env.fields,
+                    &slots,
+                    env.policy.signing_order,
+                    env.test,
+                ) {
+                    problems.push(Finding::new(m::PAYMENT_TERMS_INVALID, e.to_string()));
+                }
+                for f in &env.fields {
+                    if f.payment.as_ref().is_some_and(|t| t.test) {
+                        report.record(
+                            Finding::new(
+                                m::PAYMENT_TEST,
+                                format!(
+                                    "signer '{}': the payment in field {} is a test: no money \
+                                     moved",
+                                    f.assigned_signer, f.id
+                                ),
+                            )
+                            .signer(f.assigned_signer.clone())
+                            .revision(0),
+                        );
+                    }
+                }
                 // The prepared terms follow the rules `prepare` enforces: a modified preparing
                 // client could write anything here (two slots with one id, a pre-filled value, a
                 // formula reading a later signer's field), and no slot is bound to a key yet.
@@ -3603,6 +4001,13 @@ fn check_signer_revision(
     };
     let mut problems: Vec<Finding> = Vec::new();
     let mut binding_outcome: Option<(BindingReport, BindingReport)> = None;
+    // The issuer whose attestation confirms this signer's payment.
+    let mut payment_issuer: Option<String> = None;
+    // How findings name the slot: "signer 's1'", or "approver 's1'".
+    let label = |id: &str| {
+        e0.signer(id)
+            .map_or_else(|| format!("signer '{id}'"), Signer::label)
+    };
 
     let transition = check_transition(e0, &prev.env, &cur.env, &fp);
     let record = match &transition {
@@ -3619,6 +4024,11 @@ fn check_signer_revision(
     if let Some(r) = &record {
         status.kind = r.kind.as_str().into();
         status.signer_id = r.signer_id.clone();
+        status.group = e0
+            .signer(&r.signer_id)
+            .and_then(Signer::group_name)
+            .unwrap_or_default()
+            .to_string();
         status.signed_at = r.signed_at.clone();
         status.drawing = r
             .drawing
@@ -3760,10 +4170,9 @@ fn check_signer_revision(
                 m::ALGORITHM_ACCEPTED_BY_TIMESTAMP,
                 format!(
                     "the signature of {}: {w}",
-                    record.as_ref().map_or_else(
-                        || format!("revision {k}"),
-                        |r| format!("signer '{}'", r.signer_id)
-                    )
+                    record
+                        .as_ref()
+                        .map_or_else(|| format!("revision {k}"), |r| label(&r.signer_id))
                 ),
             )
             .revision(k as u32);
@@ -3817,33 +4226,45 @@ fn check_signer_revision(
                     status.idp_issuer = identity.issuer.clone();
                     status.idp_actor = identity.actor.clone();
                     let slot = e0.signer(&r.signer_id).map(|s| &s.identity_policy);
-                    let attested = check_record_attestations(
+                    let mut attested: Vec<Basis> = Vec::new();
+                    for a in check_record_attestations(
                         trust,
                         algorithms,
+                        &cur.env,
                         r,
                         slot,
                         t,
                         cur.time_evidence(&r.id_token).existed_before,
-                    )
-                    .into_iter()
-                    .filter_map(|a| match a {
-                        Ok(basis) => Some(basis),
-                        Err(why) => {
-                            report.record(
-                                Finding::new(
-                                    m::PHONE_ATTESTATION_INVALID,
-                                    format!(
-                                        "signer '{}': a phone attestation does not count: {why}",
-                                        r.signer_id
-                                    ),
-                                )
-                                .signer(r.signer_id.clone())
-                                .revision(k as u32),
-                            );
-                            None
-                        }
-                    })
-                    .collect();
+                    ) {
+                        let (code, what, why) = match a {
+                            Attested::Phone(Ok(basis)) => {
+                                attested.push(basis);
+                                continue;
+                            }
+                            // Not an identity method: it never joins the signer's basis.
+                            Attested::Payment(Ok(issuer)) => {
+                                payment_issuer = Some(issuer);
+                                continue;
+                            }
+                            Attested::Phone(Err(why)) => {
+                                (m::PHONE_ATTESTATION_INVALID, "a phone", why)
+                            }
+                            Attested::Payment(Err(why)) => {
+                                (m::PAYMENT_ATTESTATION_INVALID, "a payment", why)
+                            }
+                        };
+                        report.record(
+                            Finding::new(
+                                code,
+                                format!(
+                                    "{}: {what} attestation does not count: {why}",
+                                    label(&r.signer_id)
+                                ),
+                            )
+                            .signer(r.signer_id.clone())
+                            .revision(k as u32),
+                        );
+                    }
                     let tr = identity_check(
                         trust,
                         algorithms,
@@ -3858,7 +4279,7 @@ fn check_signer_revision(
                         report.record(
                             Finding::new(
                                 m::ALGORITHM_ACCEPTED_BY_TIMESTAMP,
-                                format!("signer '{}': the identity token: {w}", r.signer_id),
+                                format!("{}: the identity token: {w}", label(&r.signer_id)),
                             )
                             .signer(r.signer_id.clone())
                             .revision(k as u32),
@@ -3870,7 +4291,7 @@ fn check_signer_revision(
                         report.untrusted(
                             Finding::new(
                                 m::identity_code(tr.trust.as_str()),
-                                format!("signer '{}': {}", r.signer_id, tr.reason),
+                                format!("{}: {}", label(&r.signer_id), tr.reason),
                             )
                             .signer(r.signer_id.clone())
                             .revision(k as u32),
@@ -3882,7 +4303,7 @@ fn check_signer_revision(
                         report.untrusted(
                             Finding::new(
                                 m::identity_code(t.as_str()),
-                                format!("signer '{}': {why}", r.signer_id),
+                                format!("{}: {why}", label(&r.signer_id)),
                             )
                             .signer(r.signer_id.clone())
                             .revision(k as u32),
@@ -3904,12 +4325,13 @@ fn check_signer_revision(
                         f.assigned_signer == r.signer_id
                             && matches!(f.field_type, FieldType::Signature | FieldType::Initials)
                     }) {
-                        let expected = (Some(&f.id) != primary && r.kind == RecordKind::Signed)
+                        let expected = (Some(&f.id) != primary && r.kind.completes())
                             .then(|| match (f.field_type, &letters) {
                                 // signer-v1 with no recorded letters: no stamp can match.
                                 (FieldType::Initials, None) => None,
                                 (_, letters) => Some(stamp_text(
                                     f.field_type,
+                                    r.kind,
                                     &display_name(&identity),
                                     letters.as_deref().unwrap_or_default(),
                                     code,
@@ -3930,7 +4352,7 @@ fn check_signer_revision(
                         .env
                         .audit_log
                         .last()
-                        .and_then(|e| audit_entry_identity_problem(e, r, &identity))
+                        .and_then(|e| audit_entry_identity_problem(&cur.env, e, r, &identity))
                     {
                         problems.push(Finding::new(m::IDENTITY_FAILED, why));
                     }
@@ -3968,9 +4390,10 @@ fn check_signer_revision(
                     Finding::new(
                         m::CONSENT_AFTER_SIGNATURE,
                         format!(
-                            "signer '{}': the consent to electronic records ({}) is dated after \
-                             the signature",
-                            r.signer_id, consent.at
+                            "{}: the consent to electronic records ({}) is dated after the \
+                             signature",
+                            label(&r.signer_id),
+                            consent.at
                         ),
                     )
                     .signer(r.signer_id.clone())
@@ -4019,6 +4442,9 @@ fn check_signer_revision(
 
     if problems.is_empty() {
         status.valid = trust_from_str(&status.identity_trust).is_acceptable();
+        if let Some(r) = record.as_ref().filter(|r| r.kind == RecordKind::Signed) {
+            report_payment(&cur.env, r, payment_issuer, k as u32, report);
+        }
     } else {
         status.valid = false;
         status.detail = joined(&problems);
@@ -4027,10 +4453,10 @@ fn check_signer_revision(
         }
         let who = record
             .as_ref()
-            .map(|r| r.signer_id.clone())
-            .unwrap_or_else(|| format!("#{k}"));
+            .map(|r| label(&r.signer_id))
+            .unwrap_or_else(|| format!("signer '#{k}'"));
         for p in problems {
-            let p = p.prefixed(&format!("signer '{who}': ")).revision(k as u32);
+            let p = p.prefixed(&format!("{who}: ")).revision(k as u32);
             report.fail(match &record {
                 Some(r) => p.signer(r.signer_id.clone()),
                 None => p,
@@ -4060,7 +4486,7 @@ fn intent(env: &Envelope) -> serde_json::Value {
         "policy": env.policy,
         "signers": env.signers.iter().map(|s| serde_json::json!({
             "id": s.id, "name": s.name, "handle": s.handle, "role": s.role,
-            "order": s.order, "identity_policy": s.identity_policy,
+            "order": s.order, "action": s.action, "identity_policy": s.identity_policy,
         })).collect::<Vec<_>>(),
         "fields": env.fields.iter().map(|f| serde_json::json!({
             "id": f.id, "field_type": f.field_type, "page": f.page, "rect": f.rect,
@@ -4070,6 +4496,7 @@ fn intent(env: &Envelope) -> serde_json::Value {
             "value_format": f.value_format, "length": f.length,
             "check_message": f.check_message, "formula": f.formula,
             "name": f.name, "condition": f.condition, "prefill": f.prefill,
+            "payment": f.payment,
         })).collect::<Vec<_>>(),
         "verify_at": env.verify_at,
         "initials_rule": env.initials_rule,
@@ -4134,11 +4561,21 @@ fn check_transition(
             }
             continue;
         }
-        let want = match rec.kind {
-            RecordKind::Signed => SignerStatus::Signed,
-            RecordKind::Declined => SignerStatus::Declined,
-        };
-        if p.status != SignerStatus::Pending || c.status != want {
+        // What completes the slot is a prepared term: a signature is not an approval, nor an
+        // approval a signature. Judged against the preparer's own revision.
+        let action = e0.signer(&rec.signer_id).map(|s| s.action);
+        if rec.kind.completes() && action.map(SlotAction::completed_kind) != Some(rec.kind) {
+            return Err(Finding::new(
+                m::SLOT_ACTION_MISMATCH,
+                match rec.kind {
+                    RecordKind::Approved => {
+                        "an approval was recorded in a slot that asks for a signature"
+                    }
+                    _ => "a signature was recorded in a slot that asks for an approval",
+                },
+            ));
+        }
+        if p.status != SignerStatus::Pending || c.status != rec.kind.slot_status() {
             return Err(Finding::new(
                 m::SLOT_TAMPERED,
                 format!("slot '{}' was not pending before this revision", p.id),
@@ -4172,8 +4609,12 @@ fn check_transition(
         return Err(Finding::new(
             m::OUT_OF_ORDER,
             format!(
-                "out of order: slot '{}' signed before its turn",
-                rec.signer_id
+                "out of order: slot '{}' {} before its turn",
+                rec.signer_id,
+                match rec.kind {
+                    RecordKind::Approved => "approved",
+                    _ => "signed",
+                }
             ),
         ));
     }
@@ -4212,13 +4653,14 @@ fn check_transition(
             ));
         }
     }
-    if rec.kind == RecordKind::Signed {
+    if rec.kind.completes() {
         // From version 16: the fields the sealed answers hide are empty, and the sender's locked
         // values are kept. Every other check then skips the hidden fields.
         let hidden = form::hidden_fields(&cur.fields, &|f: &Field| f.value.clone());
         check_signer_form(cur, &rec.signer_id, &hidden)?;
         check_signer_formulas(cur, &rec.signer_id, &hidden)
             .map_err(|e| Finding::new(m::FORMULA_MISMATCH, e))?;
+        check_signer_payment(cur, &rec.signer_id, &hidden)?;
         check_signer_fields(cur, &rec.signer_id, &hidden)
             .map_err(|e| Finding::new(m::FIELD_VALUE_INVALID, e))?;
         check_signing_dates(cur, &rec).map_err(|e| Finding::new(m::FIELD_VALUE_INVALID, e))?;
@@ -4233,11 +4675,7 @@ fn check_transition(
         ));
     }
     let entry = cur.audit_log.last().expect("len checked");
-    let want_action = match rec.kind {
-        RecordKind::Signed => AuditAction::Signed,
-        RecordKind::Declined => AuditAction::Declined,
-    };
-    if entry.actor_fingerprint != fp || entry.action != want_action {
+    if entry.actor_fingerprint != fp || entry.action != rec.kind.audit_action() {
         return Err(Finding::new(
             m::AUDIT_LOG_REWRITTEN,
             "the new audit entry does not record this signer's action",
@@ -4249,6 +4687,35 @@ fn check_transition(
             .map_err(|e| Finding::new(m::RECORD_MALFORMED, e))?;
     }
     Ok(rec)
+}
+
+/// The visible payment field of signer `signer_id`: its value has its form and is what the terms
+/// and the sealed answers come to ([`payment::check_value`]).
+fn check_signer_payment(
+    env: &Envelope,
+    signer_id: &str,
+    hidden: &BTreeSet<String>,
+) -> std::result::Result<(), Finding> {
+    for f in env.fields.iter().filter(|f| {
+        f.assigned_signer == signer_id
+            && f.field_type == FieldType::Payment
+            && !hidden.contains(&f.id)
+    }) {
+        payment::check_value(&env.fields, f).map_err(|e| {
+            // An amount that cannot be computed (a negative total) is no amount at all.
+            let code = [
+                m::PAYMENT_TERMS_INVALID,
+                m::PAYMENT_VALUE_INVALID,
+                m::PAYMENT_MISSING,
+                m::PAYMENT_UNEXPECTED,
+            ]
+            .into_iter()
+            .find(|c| c.code == e.code)
+            .unwrap_or(m::PAYMENT_AMOUNT_MISMATCH);
+            Finding::new(code, e.to_string())
+        })?;
+    }
+    Ok(())
 }
 
 /// The signer's *date signed* fields hold their local date at signing: the record's signing time
@@ -4298,11 +4765,9 @@ fn check_added_annotations(
             ("Widget", Some("Sig")) => {
                 widgets += 1;
                 let invisible = a.rect.iter().all(|v| *v == 0.0);
-                let ok = match (rec.kind, sig_field) {
-                    (RecordKind::Signed, Some(f)) => {
-                        a.page_index == f.page && rect_eq(a.rect, field_rect(f))
-                    }
-                    _ => {
+                let ok = match sig_field.filter(|_| rec.kind.completes()) {
+                    Some(f) => a.page_index == f.page && rect_eq(a.rect, field_rect(f)),
+                    None => {
                         // No box to fill: the signature must draw nothing. (A visible box is
                         // checked against the verified identity, see `check_signature_box`.)
                         problems.extend(pades::check_signature_widget(
@@ -4328,7 +4793,7 @@ fn check_added_annotations(
                 match field.and_then(|f| Some((f, field_text(f)?))) {
                     Some((f, expected))
                         if f.assigned_signer == rec.signer_id
-                            && rec.kind == RecordKind::Signed
+                            && rec.kind.completes()
                             && a.page_index == f.page
                             && rect_eq(a.rect, field_rect(f))
                             && contents_match(f, a.contents.as_deref())
@@ -4352,7 +4817,7 @@ fn check_added_annotations(
     }
     // Every value the signer records must be on the page: otherwise the envelope says one thing
     // and every viewer, and every later signer, sees a blank field.
-    if rec.kind == RecordKind::Signed {
+    if rec.kind.completes() {
         for f in env
             .fields
             .iter()
@@ -4381,10 +4846,10 @@ fn check_signature_box(
     let Some(field) = primary_signature_field(env, &rec.signer_id) else {
         return Vec::new();
     };
-    if rec.kind != RecordKind::Signed {
+    if !rec.kind.completes() {
         return Vec::new();
     }
-    let caption = signature_caption(env, identity, code, &rec.signed_at);
+    let caption = signature_caption(env, identity, rec.kind, code, &rec.signed_at);
     added
         .iter()
         .filter(|a| a.subtype == "Widget" && a.field_type.as_deref() == Some("Sig"))
@@ -4412,6 +4877,7 @@ fn field_text(f: &Field) -> Option<FieldText> {
 fn signature_caption(
     env: &Envelope,
     identity: &VerifiedIdentity,
+    kind: RecordKind,
     code: &str,
     signed_at: &str,
 ) -> SignatureCaption {
@@ -4421,6 +4887,7 @@ fn signature_caption(
         signed_at: human_time(signed_at),
         issuer: issuer_label(&identity.issuer),
         look: signature_look(env),
+        approval: kind == RecordKind::Approved,
     }
 }
 
@@ -4529,7 +4996,11 @@ fn chosen_signer_initials(
     let letters = match &request.initials {
         Some(letters) => letters.clone(),
         None => {
-            let slot_name = env.signer(signer_id).map_or("", |s| s.name.as_str());
+            // A group's name is not the name of the person who signs for it: their address is.
+            let slot_name = env
+                .signer(signer_id)
+                .filter(|s| s.group_name().is_none())
+                .map_or("", |s| s.name.as_str());
             initials::signer_v1_default(slot_name, &identity.email).ok_or_else(|| {
                 SignPdfError::Workflow(
                     "the signer's name gives no initials the stamp can draw: send the initials \
@@ -4572,9 +5043,17 @@ fn check_recorded_initials(env: &Envelope, rec: &SignatureRecord) -> Option<Stri
 /// initials field, `initials` ([`signer_initials`]); for a signature field, the verified identity's
 /// email address and the signing key's verification code. Both are derived only from what the
 /// verifier has, so it can recompute them — a signer cannot put arbitrary text in these boxes.
-fn stamp_text(field_type: FieldType, display_name: &str, initials: &str, code: &str) -> String {
+/// An approval's says so.
+fn stamp_text(
+    field_type: FieldType,
+    kind: RecordKind,
+    display_name: &str,
+    initials: &str,
+    code: &str,
+) -> String {
     match field_type {
         FieldType::Initials => initials.to_string(),
+        _ if kind == RecordKind::Approved => format!("Approved by {display_name} - {code}"),
         _ => format!("{display_name} - Sig {code}"),
     }
 }
@@ -4938,7 +5417,7 @@ fn form_summary(env: &Envelope) -> Option<form::FormSummary> {
     let signed = |id: &str| {
         env.signatures
             .iter()
-            .any(|r| r.signer_id == id && r.kind == RecordKind::Signed)
+            .any(|r| r.signer_id == id && r.kind.completes())
     };
     let hidden = form::hidden_fields(&env.fields, &|f: &Field| f.value.clone());
     let mut summary = form::FormSummary::default();
@@ -5114,6 +5593,14 @@ fn rendered(f: &Field) -> Option<(String, FieldMark)> {
         return Some((f.label.clone().unwrap_or_default(), mark));
     }
     let v = f.value.as_deref()?.trim();
+    // A payment: the total, and the hold or why there is none (a value that is no payment, which
+    // no signer revision may hold, is drawn as it is).
+    if let (FieldType::Payment, Some(terms)) = (f.field_type, &f.payment) {
+        if let Ok(value) = payment::parse_value(&f.id, v) {
+            let lines = payment::drawn_lines(terms, &value).join("\n");
+            return Some((lines, FieldMark::Lines));
+        }
+    }
     let text = match f.field_type {
         FieldType::Checkbox => (parse_choice(v) == Some(true)).then(|| "X".to_string()),
         // Drawn in the format sealed in the field, whatever the signer's locale.
@@ -5399,27 +5886,99 @@ pub(crate) fn signing_assessment(
 
 /// The assurance level of `identity` as `trust` sees its issuer ([`TrustStore::issuer_kind`]).
 /// At signing time the engine has no trust store: it uses [`TrustStore::empty`], which knows the
-/// well-known account providers and counts any other issuer as an email-code provider.
+/// well-known account providers and counts any other issuer as an email-code provider. What the
+/// person used is "not specified" for an issuer the store states no kind for, when its token
+/// doesn't say either: words only, the method and the level are the same.
 fn assess(trust: &TrustStore, identity: &VerifiedIdentity) -> Assessment {
-    identity.assess(trust.issuer_kind(&identity.issuer, identity.tenant_id.as_deref()))
+    let tid = identity.tenant_id.as_deref();
+    let known = trust.known_issuer_kind(&identity.issuer, tid);
+    let mut assessment = identity.assess(known.unwrap_or(oidc::IssuerKind::EmailCode));
+    if known.is_none() {
+        for b in &mut assessment.basis {
+            if b.method == oidc::Method::EmailCode {
+                b.shown_by.get_or_insert(oidc::ShownBy::NotSpecified);
+            }
+        }
+    }
+    assessment
 }
 
-/// Check each attestation of signature record `r` (envelope schema 17, [`crate::phone`]) for
-/// the slot `policy` it fills, `when` being the signing time its ID token is judged at: the
-/// evidence each valid one adds, or why one does not count (reported as
-/// `phone_attestation_invalid`). An attestation also counts only when the algorithm policy
-/// accepts its algorithms.
+/// Report the payment a sound signer revision made ([`VerificationReport::payments`]), warning
+/// when nothing that counts confirms its hold.
+fn report_payment(
+    env: &Envelope,
+    r: &SignatureRecord,
+    confirmed_by: Option<String>,
+    revision: u32,
+    report: &mut VerificationReport,
+) {
+    let hidden = form::hidden_fields(&env.fields, &|f: &Field| f.value.clone());
+    let payment = env.fields.iter().find(|f| {
+        f.assigned_signer == r.signer_id
+            && f.field_type == FieldType::Payment
+            && !hidden.contains(&f.id)
+    });
+    let Some((f, terms)) = payment.and_then(|f| Some((f, f.payment.as_ref()?))) else {
+        return;
+    };
+    // Already checked by `check_signer_payment`.
+    let Ok((value, due)) = payment::check_value(&env.fields, f) else {
+        return;
+    };
+    if value.status == payment::PaymentStatus::Held && confirmed_by.is_none() {
+        report.record(
+            Finding::new(
+                m::PAYMENT_NOT_CONFIRMED,
+                format!(
+                    "signer '{}': the payment in field {} was recorded at signing, not checked \
+                     with the payment processor",
+                    r.signer_id, f.id
+                ),
+            )
+            .signer(r.signer_id.clone())
+            .revision(revision),
+        );
+    }
+    report.payments.push(payment::PaymentSummary::new(
+        f,
+        terms,
+        value,
+        due,
+        confirmed_by,
+    ));
+}
+
+/// What one attestation of a signature record gives: the evidence of a phone attestation, the
+/// issuer of a payment attestation, or why it does not count.
+enum Attested {
+    Phone(std::result::Result<Basis, String>),
+    Payment(std::result::Result<String, String>),
+}
+
+/// Check each attestation of signature record `r` of `env` (envelope schema 17,
+/// [`crate::phone`]; from 18 also [`crate::payment`]) for the slot `policy` it fills, `when` being
+/// the signing time its ID token is judged at. One that does not count is reported as
+/// `phone_attestation_invalid` or `payment_attestation_invalid`. An attestation also counts only
+/// when the algorithm policy accepts its algorithms.
 fn check_record_attestations(
     trust: &TrustStore,
     algorithms: &Algorithms,
+    env: &Envelope,
     r: &SignatureRecord,
     policy: Option<&IdentityPolicy>,
     when: i64,
     existed_before: Option<i64>,
-) -> Vec<std::result::Result<Basis, String>> {
-    if r.attestations.is_empty() {
-        return Vec::new();
-    }
+) -> Vec<Attested> {
+    // Before version 18 every attestation is a phone attestation.
+    let payments = env.schema_version >= schema::PAYMENT_FROM;
+    let is_payment = |a: &str| payments && payment::is_payment_attestation(a);
+    let refused = |a: &str, why: String| {
+        if is_payment(a) {
+            Attested::Payment(Err(why))
+        } else {
+            Attested::Phone(Err(why))
+        }
+    };
     let (Some(policy), Some(nonce), Some(iat), Some(signed_at)) = (
         policy,
         oidc::peek_nonce(&r.id_token),
@@ -5431,9 +5990,13 @@ fn check_record_attestations(
         return r
             .attestations
             .iter()
-            .map(|_| Err(why.to_string()))
+            .map(|a| refused(a, why.to_string()))
             .collect();
     };
+    let opening = r
+        .binding
+        .as_ref()
+        .is_some_and(|b| b.mode == crate::opening::BINDING_OPENING_V1);
     let ctx = crate::phone::AttestationContext {
         policy,
         id_token_nonce: &nonce,
@@ -5442,20 +6005,61 @@ fn check_record_attestations(
         signing_time: when,
         record_jwk: Some(&r.idp_jwk),
         existed_before,
-        opening: r
-            .binding
-            .as_ref()
-            .is_some_and(|b| b.mode == crate::opening::BINDING_OPENING_V1),
+        opening,
     };
+    let judged = |uses: &[AlgorithmUse]| match algorithms.judge(uses, existed_before) {
+        AlgorithmVerdict::Refused(why) => Err(format!(
+            "the algorithm policy does not accept its algorithms: {why}"
+        )),
+        _ => Ok(()),
+    };
+    let check_phone = |a: &str| {
+        let checked = crate::phone::check_attestation(a, &ctx, trust)?;
+        judged(&checked.algorithms)?;
+        Ok(checked.basis)
+    };
+    let check_payment = |a: &str| {
+        let record = crate::attestation::RecordContext {
+            id_token_nonce: &nonce,
+            id_token_issued_at: iat,
+            signed_at,
+            signing_time: when,
+            record_jwk: Some(&r.idp_jwk),
+            existed_before,
+            opening,
+        };
+        let (f, value) = env
+            .fields
+            .iter()
+            .filter(|f| f.field_type == FieldType::Payment && f.assigned_signer == r.signer_id)
+            .find_map(|f| Some((f, f.value.as_deref()?)))
+            .ok_or("the signer made no payment")?;
+        let expected =
+            payment::claims_for(&env.envelope_id, f, value).map_err(|e| e.to_string())?;
+        let checked = payment::check_attestation(a, &record, &expected, trust)?;
+        judged(&checked.algorithms)?;
+        Ok(checked.issuer)
+    };
+    let (mut phones, mut paid) = (0, 0);
     r.attestations
         .iter()
         .map(|a| {
-            let checked = crate::phone::check_attestation(a, &ctx, trust)?;
-            match algorithms.judge(&checked.algorithms, existed_before) {
-                AlgorithmVerdict::Refused(why) => Err(format!(
-                    "the algorithm policy does not accept its algorithms: {why}"
-                )),
-                _ => Ok(checked.basis),
+            let payment = is_payment(a);
+            // From version 18: one of each kind at most, the phone first.
+            if payments && (paid > 0 || (!payment && phones > 0)) {
+                return refused(
+                    a,
+                    "a record holds at most one phone attestation and one payment attestation, in \
+                     that order"
+                        .into(),
+                );
+            }
+            if payment {
+                paid += 1;
+                Attested::Payment(check_payment(a))
+            } else {
+                phones += 1;
+                Attested::Phone(check_phone(a))
             }
         })
         .collect()
@@ -5699,6 +6303,7 @@ fn validate_record_identity(
 /// engine's sentence about the verified email and issuer (a decline's reason is the signer's
 /// own text, between the two). The completion certificate prints both.
 fn audit_entry_identity_problem(
+    env: &Envelope,
     entry: &AuditEntry,
     rec: &SignatureRecord,
     identity: &VerifiedIdentity,
@@ -5713,11 +6318,16 @@ fn audit_entry_identity_problem(
             .strip_suffix(opening_flow::AUDIT_CONFIRMED_AT_OPENING),
     };
     let details_ok = details.is_some_and(|details| match rec.kind {
-        RecordKind::Signed => {
-            details == format!("{name} signed (revision {}); {verified}", rec.revision)
+        RecordKind::Signed | RecordKind::Approved => {
+            details
+                == format!(
+                    "{name} {} (revision {}); {verified}",
+                    rec.kind.as_str(),
+                    rec.revision
+                )
         }
         RecordKind::Declined => {
-            let head = format!("{name} declined to sign");
+            let head = format!("{name} {}", declined_words(env, &rec.signer_id));
             details.starts_with(&head)
                 && details.ends_with(&format!("; {verified}"))
                 && (details.len() == head.len() + verified.len() + 2
@@ -5898,7 +6508,7 @@ fn check_added_files(
     for i in envelopes {
         used[i] = true;
     }
-    if rec.kind == RecordKind::Signed {
+    if rec.kind.completes() {
         for f in env
             .fields
             .iter()
@@ -6167,6 +6777,7 @@ fn appearance_for(
     env: &Envelope,
     signer_id: &str,
     identity: &VerifiedIdentity,
+    kind: RecordKind,
     reason: Option<String>,
     code: &str,
     signed_at: &str,
@@ -6177,10 +6788,10 @@ fn appearance_for(
         Some(f) => (f.page, Some(field_rect(f))),
         None => (0, None),
     };
-    let caption = rect.map(|_| signature_caption(env, identity, code, signed_at));
+    let caption = rect.map(|_| signature_caption(env, identity, kind, code, signed_at));
     SignAppearance {
         name,
-        reason,
+        reason: dictionary_reason(kind, reason),
         location: None,
         page_index,
         rect,
@@ -6466,6 +7077,7 @@ mod tests {
                 handle: "alice@example.com".into(),
                 role: "Signer".into(),
                 order: 1,
+                action: SlotAction::Sign,
                 status: SignerStatus::Signed,
                 identity_policy: IdentityPolicy::default(),
                 public_key: Some(key.public_b64()),
@@ -6781,6 +7393,7 @@ mod tests {
             name: None,
             condition: None,
             prefill: None,
+            payment: None,
         };
         // A checkbox without a caption (prepared by an older version) draws a bare X.
         assert_eq!(rendered(&f), Some(("X".into(), FieldMark::None)));
@@ -6839,6 +7452,7 @@ mod tests {
             name: None,
             condition: None,
             prefill: None,
+            payment: None,
         };
         // What this version writes for the value...
         assert!(contents_match(&f, Some("Jürgen Müller, Zürich")));
@@ -6859,11 +7473,23 @@ mod tests {
         // The rules themselves are tested in `initials`; a stamp is the rule's letters for an
         // initials field, and the address with the key's code for a signature field.
         assert_eq!(
-            stamp_text(FieldType::Initials, "bob@example.com", "BB", "abcd1234"),
+            stamp_text(
+                FieldType::Initials,
+                RecordKind::Signed,
+                "bob@example.com",
+                "BB",
+                "abcd1234"
+            ),
             "BB"
         );
         assert_eq!(
-            stamp_text(FieldType::Signature, "bob@example.com", "BB", "abcd1234"),
+            stamp_text(
+                FieldType::Signature,
+                RecordKind::Signed,
+                "bob@example.com",
+                "BB",
+                "abcd1234"
+            ),
             "bob@example.com - Sig abcd1234"
         );
     }

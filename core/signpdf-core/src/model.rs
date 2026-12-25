@@ -11,6 +11,7 @@ use crate::formula::FormulaSpec;
 use crate::ink::SignatureDrawing;
 use crate::numbers::NumberFormat;
 use crate::oidc::IdentityPolicy;
+use crate::payment::PaymentTerms;
 
 /// A rectangle in PDF user-space points (origin bottom-left).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -51,6 +52,10 @@ pub enum FieldType {
     /// value lists each file's name, media type, size and SHA-256, the files are embedded in the
     /// signer's revision, and the field shows their names.
     Attachment,
+    /// A payment the signer agrees to, from envelope schema version 18 ([`crate::payment`]): the
+    /// preparer seals who is paid and how the amount is computed (the field's `payment`), and
+    /// the value records the total, the card hold and the words agreed to.
+    Payment,
 }
 
 /// A single placed field, optionally filled in by its assigned signer.
@@ -137,6 +142,11 @@ pub struct Field {
     /// ([`crate::form::Prefill`]). Part of the prepared terms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefill: Option<Prefill>,
+    /// Payment fields only, and required for them (envelope schema version 18): who is paid, the
+    /// currency, the lines and the limits ([`crate::payment::PaymentTerms`]). Part of the
+    /// prepared terms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment: Option<PaymentTerms>,
 }
 
 impl Field {
@@ -316,8 +326,51 @@ impl Default for Policy {
 #[serde(rename_all = "snake_case")]
 pub enum SignerStatus {
     Pending,
+    /// A slot that signs ([`SlotAction::Sign`]) was signed.
     Signed,
+    /// A slot that approves ([`SlotAction::Approve`]) was approved. From envelope schema 19.
+    Approved,
     Declined,
+}
+
+/// What completes a slot, from envelope schema version 19: a signature, or an approval. Part of
+/// the prepared terms, so nobody can turn one into the other after preparing: a signature never
+/// completes a slot that approves, nor an approval a slot that signs.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotAction {
+    /// The participant signs the document. Always, before version 19.
+    #[default]
+    Sign,
+    /// The participant approves the document and does not sign it: same identity, order, time and
+    /// integrity checks, recorded as [`RecordKind::Approved`] and worded "Approved by".
+    Approve,
+}
+
+impl SlotAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SlotAction::Sign => "sign",
+            SlotAction::Approve => "approve",
+        }
+    }
+
+    pub(crate) fn is_sign(&self) -> bool {
+        *self == SlotAction::Sign
+    }
+
+    /// The kind of the record that completes the slot.
+    pub fn completed_kind(self) -> RecordKind {
+        match self {
+            SlotAction::Sign => RecordKind::Signed,
+            SlotAction::Approve => RecordKind::Approved,
+        }
+    }
+
+    /// The status of the slot once completed.
+    pub fn completed_status(self) -> SignerStatus {
+        self.completed_kind().slot_status()
+    }
 }
 
 /// A participant in the signing workflow. Their identity is resolved at sign time from a
@@ -333,6 +386,10 @@ pub struct Signer {
     pub role: String,
     /// 1-based signing order (meaningful when the policy is sequential).
     pub order: u32,
+    /// What completes the slot, from envelope schema version 19 ([`SlotAction`]). Part of the
+    /// prepared terms. Omitted when it is a signature, and always before version 19.
+    #[serde(default, skip_serializing_if = "SlotAction::is_sign")]
+    pub action: SlotAction,
     pub status: SignerStatus,
     /// The federated-identity policy a signer's verified ID token must satisfy to fill this slot.
     #[serde(default)]
@@ -343,12 +400,41 @@ pub struct Signer {
     pub fingerprint: Option<String>,
 }
 
-/// Whether a participant's PAdES-signed revision approves or declines the document.
+impl Signer {
+    /// The slot was completed by the action its terms ask for: signed, or approved for a slot
+    /// that approves.
+    pub fn is_done(&self) -> bool {
+        self.status == self.action.completed_status()
+    }
+
+    /// The name of the group the slot stands for, when any one address of a list may fill it
+    /// ([`IdentityPolicy::allowed_emails`]): the slot's name.
+    pub fn group_name(&self) -> Option<&str> {
+        self.identity_policy
+            .allowed_emails
+            .is_some()
+            .then_some(self.name.as_str())
+    }
+
+    /// The participant in a finding's text: `signer 's1'`, or `approver 's1'`.
+    pub(crate) fn label(&self) -> String {
+        match self.action {
+            SlotAction::Sign => format!("signer '{}'", self.id),
+            SlotAction::Approve => format!("approver '{}'", self.id),
+        }
+    }
+}
+
+/// Whether a participant's PAdES-signed revision signs, approves or declines the document.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RecordKind {
     #[default]
     Signed,
+    /// From envelope schema version 19: the participant approved the document, in a slot that
+    /// approves ([`SlotAction::Approve`]). Checked exactly like a signature; it is never called
+    /// one.
+    Approved,
     /// A decline is also PAdES-signed (by the decliner's ephemeral key, with their identity
     /// token archived) so it is as attributable and tamper-evident as a signature. A declined
     /// envelope is void: no further signatures are accepted.
@@ -359,7 +445,35 @@ impl RecordKind {
     pub fn as_str(self) -> &'static str {
         match self {
             RecordKind::Signed => "signed",
+            RecordKind::Approved => "approved",
             RecordKind::Declined => "declined",
+        }
+    }
+
+    /// The revision completes its slot (a signature or an approval): it may fill the slot's
+    /// fields. A decline fills nothing.
+    pub fn completes(self) -> bool {
+        match self {
+            RecordKind::Signed | RecordKind::Approved => true,
+            RecordKind::Declined => false,
+        }
+    }
+
+    /// The status the revision gives its slot.
+    pub fn slot_status(self) -> SignerStatus {
+        match self {
+            RecordKind::Signed => SignerStatus::Signed,
+            RecordKind::Approved => SignerStatus::Approved,
+            RecordKind::Declined => SignerStatus::Declined,
+        }
+    }
+
+    /// The action of the revision's audit entry.
+    pub fn audit_action(self) -> AuditAction {
+        match self {
+            RecordKind::Signed => AuditAction::Signed,
+            RecordKind::Approved => AuditAction::Approved,
+            RecordKind::Declined => AuditAction::Declined,
         }
     }
 }
@@ -367,7 +481,7 @@ impl RecordKind {
 /// A cryptographic signature applied by one participant.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SignatureRecord {
-    /// Signed or declined.
+    /// Signed, approved or declined.
     #[serde(default)]
     pub kind: RecordKind,
     pub signer_id: String,
@@ -436,10 +550,10 @@ pub struct SignatureRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binding: Option<crate::opening::IdentityBinding>,
     /// From envelope schema version 17: attestations the signer's host obtained for this
-    /// signature, each a compact JWS (today only phone attestations, [`crate::phone`]): the
-    /// signer entered a code sent to the slot's phone number. Each carries the `nonce` of the
-    /// record's ID token, so it cannot be moved to another signature. Absent when empty, and
-    /// always before version 17.
+    /// signature, each a compact JWS: the signer entered a code sent to the slot's phone number
+    /// ([`crate::phone`]); from version 18, the payment processor reported their card hold
+    /// ([`crate::payment`]). Each carries the `nonce` of the record's ID token, so it cannot be
+    /// moved to another signature. Absent when empty, and always before version 17.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attestations: Vec<String>,
 }
@@ -452,6 +566,8 @@ pub enum AuditAction {
     Sent,
     Opened,
     Signed,
+    /// From envelope schema version 19.
+    Approved,
     Declined,
     Verified,
 }
@@ -463,6 +579,7 @@ impl AuditAction {
             AuditAction::Sent => "sent",
             AuditAction::Opened => "opened",
             AuditAction::Signed => "signed",
+            AuditAction::Approved => "approved",
             AuditAction::Declined => "declined",
             AuditAction::Verified => "verified",
         }
@@ -796,13 +913,10 @@ impl Envelope {
         }
     }
 
-    /// True when every signer slot has signed.
+    /// True when every slot was completed by its own action: every signer signed, every approver
+    /// approved.
     pub fn is_complete(&self) -> bool {
-        !self.signers.is_empty()
-            && self
-                .signers
-                .iter()
-                .all(|s| s.status == SignerStatus::Signed)
+        !self.signers.is_empty() && self.signers.iter().all(Signer::is_done)
     }
 
     /// True when any signer declined (the envelope is then void).

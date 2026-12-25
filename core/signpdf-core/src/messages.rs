@@ -151,19 +151,32 @@ catalogue! {
     TERMS_CHANGED = ("terms_changed", Error,
         "The prepared terms (title, documents, signers, fields or policy) were changed.");
     SIGNED_AFTER_DECLINE = ("signed_after_decline", Error,
-        "A signature was added after the envelope was declined.");
+        "Someone signed or approved after the envelope was declined.");
     RECORD_MISMATCH = ("record_mismatch", Error,
         "A signer's record was rewritten or does not belong to their signature.");
     SLOT_TAMPERED = ("slot_tampered", Error,
         "A signer's slot was changed by someone else, or filled twice.");
+    /// A record's kind is not the one its slot takes ([`crate::model::SlotAction`]).
+    SLOT_ACTION_MISMATCH = ("slot_action_mismatch", Error,
+        "Someone approved instead of signing, or signed instead of approving.");
     OUT_OF_ORDER = ("out_of_order", Error,
-        "A signer signed before their turn.");
+        "Someone signed or approved before their turn.");
     FIELD_TAMPERED = ("field_tampered", Error,
         "A field was filled or changed by someone who may not.");
     FIELD_VALUE_INVALID = ("field_value_invalid", Error,
         "A field holds a value its rules do not allow.");
     FORMULA_MISMATCH = ("formula_mismatch", Error,
         "A formula field does not hold what its formula computes.");
+    PAYMENT_TERMS_INVALID = ("payment_terms_invalid", Error,
+        "The terms of a payment break a rule.");
+    PAYMENT_VALUE_INVALID = ("payment_value_invalid", Error,
+        "The record of a payment is not in the right form.");
+    PAYMENT_AMOUNT_MISMATCH = ("payment_amount_mismatch", Error,
+        "The amount of a payment is not what its terms and the answers give.");
+    PAYMENT_MISSING = ("payment_missing", Error,
+        "A payment the document requires was not made.");
+    PAYMENT_UNEXPECTED = ("payment_unexpected", Error,
+        "A payment is recorded although nothing was due, or as nothing due when something was.");
     CONDITION_HIDDEN_FILLED = ("condition_hidden_filled", Error,
         "A field has a value, but its rule hides it.");
     PREFILL_CHANGED = ("prefill_changed", Error,
@@ -199,7 +212,7 @@ catalogue! {
     SIGNING_TIME_UNREADABLE = ("signing_time_unreadable", Error,
         "A signing time cannot be read.");
     SIGNED_AFTER_EXPIRY = ("signed_after_expiry", Error,
-        "A signature was made after the envelope expired.");
+        "Someone signed or approved after the envelope expired.");
     ALGORITHM_REFUSED = ("algorithm_refused", Error,
         "A signature relies on an algorithm that is no longer accepted.");
 
@@ -298,6 +311,14 @@ catalogue! {
         "A timestamp relies on an algorithm the algorithm policy limits.");
     TSA_DISTRUSTED = ("tsa_distrusted", Warning,
         "A timestamp comes from a time-stamp authority the trust list distrusts from that time: it is not used as trusted time.");
+    PAYMENT_ATTESTATION_INVALID = ("payment_attestation_invalid", Warning,
+        "The confirmation of a payment could not be checked, so it does not count.");
+    PAYMENT_NOT_CONFIRMED = ("payment_not_confirmed", Warning,
+        "A payment was recorded at signing, but not checked with the payment processor.");
+    SAME_PERSON_TWO_SLOTS = ("same_person_two_slots", Warning,
+        "The same person completed two signing or approval steps for this document. At least one was on behalf of a group.");
+    PAYMENT_TEST = ("payment_test", Warning,
+        "A payment in this document is a test: no money moved.");
     PHONE_ATTESTATION_INVALID = ("phone_attestation_invalid", Warning,
         "A signer's phone confirmation cannot be checked, so it does not count.");
 
@@ -340,6 +361,8 @@ catalogue! {
     VALUE_TOO_SHORT = ("too_short", Value, "Too short.");
     VALUE_TOO_LONG = ("too_long", Value, "Too long.");
     VALUE_PATTERN_MISMATCH = ("pattern_mismatch", Value, "This value does not have the expected form.");
+    VALUE_AMOUNT_OVER_MAXIMUM = ("amount_over_maximum", Value, "The amount is above the maximum for this payment.");
+    VALUE_CARD_NUMBER = ("value_card_number", Value, "Don't type a card number here.");
 
     // ---- Formula fields (crate::formula::FormulaFieldError::code) -----------------------------
     // Computing a formula from the signer's values (the live display, signing, the verifier).
@@ -387,6 +410,15 @@ catalogue! {
         "An answer was given for a field that its rule hides.");
     PREFILL_LOCKED = ("prefill_locked", Refusal,
         "A value the sender filled in cannot be changed.");
+    // Approvals and groups (envelope schema 19), refused when the document is prepared or signed.
+    ACTION_MISMATCH = ("action_mismatch", Refusal,
+        "This action does not match what the person is asked to do: to sign, or to approve.");
+    SIGNER_REQUIRED = ("signer_required", Refusal,
+        "At least one person must sign: approvals alone are not enough.");
+    APPROVER_FIELD = ("approver_field", Refusal,
+        "An approver cannot have an initials field or a payment field.");
+    ALLOWED_EMAILS_INVALID = ("allowed_emails_invalid", Refusal,
+        "Give the group a name and 1 to 50 different email addresses, and remove any rule that names one person.");
 }
 
 /// The code for an identity that is not trusted, by its trust result
@@ -462,6 +494,23 @@ mod tests {
             let c = lookup(e.code()).unwrap_or_else(|| panic!("{} is not catalogued", e.code()));
             assert_eq!(c.severity, Severity::Refusal);
         }
+        // A payment is refused at preparing and signing with the code the verifier uses.
+        for c in [
+            PAYMENT_TERMS_INVALID,
+            PAYMENT_VALUE_INVALID,
+            PAYMENT_AMOUNT_MISMATCH,
+            PAYMENT_MISSING,
+            PAYMENT_UNEXPECTED,
+        ] {
+            let e = SignPdfError::Payment(crate::payment::PaymentError {
+                field: "p".into(),
+                code: c.code,
+                member: None,
+                reason: None,
+                message: String::new(),
+            });
+            assert_eq!(lookup(e.code()), Some(c));
+        }
         for f in [
             FormatError::Email,
             FormatError::Phone,
@@ -479,6 +528,7 @@ mod tests {
             FormatError::TooShort,
             FormatError::TooLong,
             FormatError::Pattern,
+            FormatError::CardNumber,
         ] {
             let c = lookup(f.code()).unwrap_or_else(|| panic!("{} is not catalogued", f.code()));
             assert_eq!(c.severity, Severity::Value);

@@ -1,0 +1,379 @@
+{
+  "valid": true,
+  "integrity_ok": true,
+  "identities_trusted": true,
+  "original_len": 9391,
+  "document_sha256": "fd275cf21dfb4718718068fe123088dc0ff4653c4cf1c5d246c7ba8b6e405d22",
+  "complete": false,
+  "declined": false,
+  "audit_ok": true,
+  "order_ok": true,
+  "preparer": {
+    "index": 0,
+    "kind": "prepared",
+    "signer_id": "",
+    "actor_fingerprint": "17476937bc527143f3378ca1f9aee4b1619288ce8bd105b541c9036edd0cbc0d",
+    "signed_at": "2026-12-23T14:48:07.0468282Z",
+    "time_source": "device",
+    "token_issued_at": "2026-12-23T14:48:02Z",
+    "valid": true,
+    "detail": "preparer signature valid; identity verified as alice@example.com via https://issuer.test",
+    "idp_email": "alice@example.com",
+    "idp_issuer": "https://issuer.test",
+    "level": "L2",
+    "basis": [
+      {
+        "method": "account",
+        "issuer": "https://issuer.test"
+      }
+    ],
+    "identity_trust": "insecure-dev",
+    "signature_code": "17476937"
+  },
+  "signatures": [],
+  "messages": [],
+  "warnings": [
+    "signer 's2': the payment in field bob-pays is a test: no money moved",
+    "signer 's1': the payment in field alice-pays is a test: no money moved",
+    "INSECURE: this verification trusts the bundled dev identity provider; never use this setting for real documents"
+  ],
+  "findings": [
+    {
+      "code": "payment_test",
+      "severity": "warning",
+      "signer": "s2",
+      "revision": 0,
+      "text": "signer 's2': the payment in field bob-pays is a test: no money moved"
+    },
+    {
+      "code": "payment_test",
+      "severity": "warning",
+      "signer": "s1",
+      "revision": 0,
+      "text": "signer 's1': the payment in field alice-pays is a test: no money moved"
+    },
+    {
+      "code": "insecure_dev_trust",
+      "severity": "warning",
+      "text": "INSECURE: this verification trusts the bundled dev identity provider; never use this setting for real documents"
+    }
+  ],
+  "service_link": "https://sign.example.com/envelopes/demo-nda",
+  "pades_level": "B-B",
+  "algorithm_policy": {
+    "version": 1,
+    "source": "builtin"
+  },
+  "envelope": {
+    "schema_version": 19,
+    "envelope_id": "946a670c1cf3b4c7d2b8c06e761df852",
+    "title": "Services agreement with schedules",
+    "created_by": "alice@example.com",
+    "created_at": "2026-12-23T14:48:07.0468282Z",
+    "created_by_pubkey": "BMSWr8S8pA3M23fWRvq/cOmUTMJPY4YgfPHziaWm0SLEjnX0mGFhxTsxapU2y+G5tORmcIf2pMac4ubrVurvvlI=",
+    "created_by_id_token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImVzLXRlc3QtMSIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJzaWducGRmLWNsaS1kZXYiLCJlbWFpbCI6ImFsaWNlQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsImV4cCI6MTc5ODA0MDg4NywiaWF0IjoxNzk4MDM3MjgyLCJpc3MiOiJodHRwczovL2lzc3Vlci50ZXN0IiwibmFtZSI6ImFsaWNlQGV4YW1wbGUuY29tIiwibm9uY2UiOiIyODg1NjgzYjlhOTAzN2EzYmU4ZGFjZGIyZDhkN2JmOGJmNGIyN2EwMDE2ZWU3ZDc5MWFlNWFhZTNjMzRkZjllIiwic3ViIjoiZGV2fGFsaWNlQGV4YW1wbGUuY29tIn0.xlOvMYz3UcD0xeZYd-x3bpW8yu9kZS4Detq0EnQ9H61z5gGrqXJ5R_moJM15TWvnyhqlCzjrx6WRi26D6T-zMg",
+    "created_by_idp_jwk": "{\"kty\":\"EC\",\"kid\":\"es-test-1\",\"alg\":\"ES256\",\"crv\":\"P-256\",\"x\":\"tUjaz5eF6a-qq65a-9CstNvRTRqHmB1W6j-1_GpGYPg\",\"y\":\"kaWsWaMisH-Ykz1Tlk6DaOs_2xBEHvIHuhWyQzkZc_0\"}",
+    "created_by_issuer": "https://issuer.test",
+    "created_by_email": "alice@example.com",
+    "created_by_audience": "signpdf-cli-dev",
+    "source_digest": "6ed9875d102979df363b25684325d4abc8af91638d5fbe4f68620b50a3f93127",
+    "source_len": 2612,
+    "documents": [
+      {
+        "name": "Master services agreement.pdf",
+        "first_page": 0,
+        "page_count": 2,
+        "source_digest": "4c9eac6c198bfd0e184beda0431aac341772933e14fc34fe7b8bdf62751803bb"
+      },
+      {
+        "name": "Schedule A - fees.pdf",
+        "first_page": 2,
+        "page_count": 1,
+        "source_digest": "91a6d8928cb24ac6a8337cadea667de4c9a76aa1ea0ed3e005d337cbb830c59c"
+      },
+      {
+        "name": "Schedule B - data processing.pdf",
+        "first_page": 3,
+        "page_count": 2,
+        "source_digest": "d1a6539ecd1fccaed0caeb147d1f78849719c91d27baf00104b7b8f564bb1605"
+      }
+    ],
+    "signers": [
+      {
+        "id": "s1",
+        "name": "Alice Example",
+        "handle": "alice@example.com",
+        "role": "Provider",
+        "order": 1,
+        "status": "pending",
+        "identity_policy": {
+          "allowed_issuers": [
+            "https://issuer.test"
+          ],
+          "required_email": "alice@example.com",
+          "min_level": "L1"
+        }
+      },
+      {
+        "id": "s2",
+        "name": "Bob Builder",
+        "handle": "bob@example.com",
+        "role": "Customer",
+        "order": 1,
+        "status": "pending",
+        "identity_policy": {
+          "allowed_issuers": [
+            "https://issuer.test"
+          ],
+          "required_email": "bob@example.com",
+          "min_level": "L1",
+          "required_methods": [
+            "phone"
+          ],
+          "phone_commitment": "YCaRwzraAfeGuhJOrGC94-TYYn4jun6TuMFnpqK7icc",
+          "phone_hint": "47"
+        }
+      },
+      {
+        "id": "a1",
+        "name": "Carol Example",
+        "handle": "carol@example.com",
+        "role": "Manager",
+        "order": 1,
+        "action": "approve",
+        "status": "pending",
+        "identity_policy": {
+          "allowed_issuers": [
+            "https://issuer.test"
+          ],
+          "required_email": "carol@example.com",
+          "min_level": "L1"
+        }
+      },
+      {
+        "id": "a2",
+        "name": "Finance team",
+        "handle": "",
+        "role": "Finance",
+        "order": 1,
+        "action": "approve",
+        "status": "pending",
+        "identity_policy": {
+          "allowed_issuers": [
+            "https://issuer.test"
+          ],
+          "allowed_emails": [
+            "dora@example.com",
+            "dan@example.com"
+          ],
+          "min_level": "L1"
+        }
+      }
+    ],
+    "fields": [
+      {
+        "id": "alice-sign",
+        "field_type": "signature",
+        "page": 1,
+        "rect": {
+          "x": 72.0,
+          "y": 120.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s1",
+        "required": true,
+        "name": "alice sign"
+      },
+      {
+        "id": "bob-sign",
+        "field_type": "signature",
+        "page": 1,
+        "rect": {
+          "x": 72.0,
+          "y": 200.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "name": "bob sign"
+      },
+      {
+        "id": "carol-approves",
+        "field_type": "signature",
+        "page": 1,
+        "rect": {
+          "x": 72.0,
+          "y": 280.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "a1",
+        "required": true,
+        "name": "carol approves"
+      },
+      {
+        "id": "cost-center",
+        "field_type": "text",
+        "page": 2,
+        "rect": {
+          "x": 72.0,
+          "y": 480.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "a2",
+        "required": true,
+        "label": "Cost center",
+        "name": "Cost center"
+      },
+      {
+        "id": "alice-initials",
+        "field_type": "initials",
+        "page": 2,
+        "rect": {
+          "x": 72.0,
+          "y": 300.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s1",
+        "required": true,
+        "name": "alice initials"
+      },
+      {
+        "id": "bob-initials",
+        "field_type": "initials",
+        "page": 2,
+        "rect": {
+          "x": 72.0,
+          "y": 360.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "name": "bob initials"
+      },
+      {
+        "id": "bob-ref",
+        "field_type": "text",
+        "page": 4,
+        "rect": {
+          "x": 72.0,
+          "y": 420.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "label": "Customer reference",
+        "name": "Customer reference"
+      },
+      {
+        "id": "bob-files",
+        "field_type": "attachment",
+        "page": 4,
+        "rect": {
+          "x": 72.0,
+          "y": 480.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "label": "Purchase order",
+        "name": "Purchase order"
+      },
+      {
+        "id": "bob-pays",
+        "field_type": "payment",
+        "page": 4,
+        "rect": {
+          "x": 72.0,
+          "y": 540.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "label": "Set-up fee",
+        "name": "Set-up fee",
+        "payment": {
+          "processor": "stripe",
+          "account": "acct_SignPDFdemo",
+          "payee": "Alice Example Ltd",
+          "payee_country": "IE",
+          "contact": "alice@example.com",
+          "currency": "EUR",
+          "lines": [
+            {
+              "label": "Set-up fee",
+              "amount": "49.00"
+            }
+          ],
+          "max": 50000,
+          "timing": "signature",
+          "test": true
+        }
+      },
+      {
+        "id": "alice-pays",
+        "field_type": "payment",
+        "page": 4,
+        "rect": {
+          "x": 72.0,
+          "y": 600.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s1",
+        "required": false,
+        "label": "Support plan",
+        "name": "Support plan",
+        "payment": {
+          "processor": "stripe",
+          "account": "acct_SignPDFdemo",
+          "payee": "Alice Example Ltd",
+          "payee_country": "IE",
+          "contact": "alice@example.com",
+          "currency": "EUR",
+          "lines": [
+            {
+              "label": "Support plan",
+              "amount": "120.00"
+            }
+          ],
+          "max": 50000,
+          "timing": "completion",
+          "test": true
+        }
+      }
+    ],
+    "policy": {
+      "signing_order": "parallel",
+      "allowed_signature_types": [
+        "PAdES"
+      ],
+      "signature_timestamps": "required"
+    },
+    "signatures": [],
+    "audit_log": [
+      {
+        "seq": 0,
+        "action": "prepared",
+        "actor_fingerprint": "17476937bc527143f3378ca1f9aee4b1619288ce8bd105b541c9036edd0cbc0d",
+        "actor_name": "alice@example.com",
+        "at": "2026-12-23T14:48:07.0468282Z",
+        "details": "prepared 'Services agreement with schedules' (3 documents) for 4 signer(s); preparer verified as alice@example.com via https://issuer.test",
+        "prev_hash": "GENESIS",
+        "entry_hash": "f3157f2bc50ee751c3108b71c3df396a13850592bbd3d225a13083f8b3b5fb52",
+        "signature": "MEUCIEtuQzQmufV2wv6nXoWg1Qg8jftmeGpuKXXhpcXrdPqxAiEA7GlhA+jtXnrq0GI3sbj28AKHJOUHIWaIwRVcw/gVsi8="
+      }
+    ],
+    "service_link": "https://sign.example.com/envelopes/demo-nda",
+    "verify_at": "verify.example.com",
+    "initials_rule": "signer-v1"
+  }
+}

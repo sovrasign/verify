@@ -61,13 +61,19 @@ fn fail<T>(
     Err(OpeningFail(code, why.into()))
 }
 
-/// The action a record (or a sign request) stands for: `decline` when declined, `approve` when
-/// the slot's role is `approver`, `sign` otherwise.
+/// The action a record (or a sign request) stands for: `decline` when declined, else what the
+/// prepared terms say completes the slot. From version 19 that is the slot's `action`; before, a
+/// slot whose role is `approver` confirms `approve` (and its record is `signed`), any other
+/// `sign`.
 pub(super) fn record_action(env: &Envelope, signer_id: &str, declined: bool) -> IntentAction {
     if declined {
         return IntentAction::Decline;
     }
     match env.signer(signer_id) {
+        Some(s) if env.schema_version >= schema::APPROVAL_FROM => match s.action {
+            SlotAction::Sign => IntentAction::Sign,
+            SlotAction::Approve => IntentAction::Approve,
+        },
         Some(s) if s.role == "approver" => IntentAction::Approve,
         _ => IntentAction::Sign,
     }
@@ -219,7 +225,7 @@ fn intent_of(
 /// The intent and base digests (lowercase hex) of signing `pdf` with `request` (§10.3, §14.1):
 /// what the signing page sends to `/review` and `/finish`. `request.signer_id` names the slot;
 /// `action` must be the one the request stands for (`decline` when it declines, `approve` for a
-/// slot whose role is `approver`). The values are the ones signing would write, the date fields
+/// slot that approves, [`Signer::action`], whose request has `approve`). The values are the ones signing would write, the date fields
 /// at the current date.
 pub fn intent_digest_for_request(
     pdf: &[u8],
@@ -243,6 +249,7 @@ fn intent_for_request(
         .signer(signer_id)
         .filter(|s| s.status == SignerStatus::Pending)
         .ok_or_else(|| wf(format!("there is no pending slot '{signer_id}'")))?;
+    let kind = requested_kind(env, &slot.id, request)?;
     let expected = record_action(env, &slot.id, request.decline);
     if expected != action {
         return Err(wf(format!(
@@ -253,7 +260,8 @@ fn intent_for_request(
     }
     let base: [u8; 32] = Sha256::digest(pdf).into();
     let now = now_rfc3339();
-    let drawing = signer_drawing(request, env.schema_version)?;
+    let drawing =
+        signer_drawing(request, env.schema_version)?.filter(|_| kind != RecordKind::Approved);
     let mut after = env.clone();
     if action != IntentAction::Decline {
         if let Some(d) = &drawing {
@@ -341,6 +349,16 @@ fn decline_reason(reason: Option<&str>) -> Option<String> {
     reason
         .and_then(|r| r.strip_prefix("Declined: "))
         .map(str::to_string)
+}
+
+/// The reason an approval's signature dictionary gives (`Approved`, `Approved: <reason>`), as its
+/// request gave it. Any other text stays as it is: the rebuilt revision then differs.
+fn approval_reason(reason: Option<String>) -> Option<String> {
+    match reason.as_deref() {
+        Some("Approved") => None,
+        Some(r) => Some(r.strip_prefix("Approved: ").unwrap_or(r).to_string()),
+        None => None,
+    }
 }
 
 /// The intent of a signed revision (§10.3), as the service checks it at upload and the
@@ -482,10 +500,11 @@ fn rebuild(
     let mut request = SignRequest {
         signer_id: rec.signer_id.clone(),
         decline: declined,
-        reason: if declined {
-            decline_reason(reason.as_deref())
-        } else {
-            reason
+        approve: rec.kind == RecordKind::Approved,
+        reason: match rec.kind {
+            RecordKind::Signed => reason,
+            RecordKind::Approved => approval_reason(reason),
+            RecordKind::Declined => decline_reason(reason.as_deref()),
         },
         timestamp_token: rec.timestamp_token.clone(),
         utc_offset_minutes: rec.utc_offset.as_deref().and_then(dates::parse_utc_offset),
@@ -639,6 +658,7 @@ pub(super) fn opening_signer(
             format!("there is no pending slot '{signer_id}'"),
         )));
     }
+    requested_kind(env, &signer_id, request)?;
     let action = record_action(env, &signer_id, request.decline);
     let mut named = request.clone();
     named.signer_id = signer_id.clone();

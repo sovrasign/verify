@@ -596,6 +596,72 @@ fn the_newest_version_has_an_attached_file_in_the_corpus() {
     );
 }
 
+/// Version 18's payments: the newest corpus has a payment held for an amount its formula lines
+/// give, a test payment, and an optional one left, and the corpus trust store confirms the holds.
+#[test]
+fn the_newest_version_has_payments_in_the_corpus() {
+    use signpdf_core::PaymentStatus;
+    let mut seen = std::collections::BTreeSet::new();
+    for set in fixture_sets()
+        .into_iter()
+        .filter(|s| s.version == SCHEMA_VERSION)
+    {
+        let trust = set.trust();
+        for pdf_path in set.pdfs() {
+            let report = verify(&std::fs::read(&pdf_path).unwrap(), &trust).unwrap();
+            for p in report.payments.iter().filter(|_| report.valid) {
+                match (p.status, p.test, p.confirmed_by.is_some()) {
+                    (PaymentStatus::Held, false, true) if p.balance.is_some() => {
+                        assert_eq!((p.total.as_str(), p.lines.len()), ("11000.00", 2));
+                        seen.insert("a confirmed hold")
+                    }
+                    (PaymentStatus::Held, true, true) => seen.insert("a test payment"),
+                    (PaymentStatus::Skipped, _, false) => seen.insert("an optional one left"),
+                    _ => panic!("{}: {p:?}", pdf_path.display()),
+                };
+            }
+        }
+    }
+    assert_eq!(
+        seen.len(),
+        3,
+        "the v{SCHEMA_VERSION} corpus has only {seen:?}: add a fixture set from a commit whose \
+         demo writes payments (scripts/make-schema-corpus.sh)"
+    );
+}
+
+/// Version 19's approvals and groups: the newest corpus has a group that signs, a person who
+/// approves and a group that approves, each reported as what they did and for whom.
+#[test]
+fn the_newest_version_has_approvals_and_groups_in_the_corpus() {
+    let mut seen = std::collections::BTreeSet::new();
+    for set in fixture_sets()
+        .into_iter()
+        .filter(|s| s.version == SCHEMA_VERSION)
+    {
+        let trust = set.trust();
+        for pdf_path in set.pdfs() {
+            let report = verify(&std::fs::read(&pdf_path).unwrap(), &trust).unwrap();
+            for s in report.signatures.iter().filter(|_| report.valid) {
+                seen.insert((s.kind.clone(), !s.group.is_empty()));
+            }
+        }
+    }
+    let wanted = [
+        ("approved", false),
+        ("approved", true),
+        ("signed", false),
+        ("signed", true),
+    ];
+    for (kind, group) in wanted {
+        assert!(
+            seen.contains(&(kind.to_string(), group)),
+            "the v{SCHEMA_VERSION} corpus has only {seen:?}: add a fixture set from a commit whose \
+             demo writes approvals and groups (scripts/make-schema-corpus.sh)"
+        );
+    }
+}
+
 /// Version 10's `stamp`: the newest corpus has a valid document whose preparer chose a word and
 /// a green box, drawn as such, and one without a choice, drawn with the legacy word on yellow.
 #[test]
@@ -941,12 +1007,14 @@ fn field_values_for(pdf: &[u8], email: &str) -> Vec<(String, String)> {
                 format.check(format.min.as_deref().unwrap_or("0")).unwrap()
             }
             // Filled by the engine (a formula field from version 8 is computed); an attachment
-            // field (version 13) takes files, not a value: the corpus ones are optional.
+            // field (version 13) takes files, not a value: the corpus ones are optional. A payment
+            // (version 18) comes with its attestation: [`make_payment`].
             FieldType::Signature
             | FieldType::Initials
             | FieldType::Date
             | FieldType::Formula
-            | FieldType::Attachment => continue,
+            | FieldType::Attachment
+            | FieldType::Payment => continue,
         };
         values.push((f.id.clone(), value));
     }
@@ -1021,6 +1089,55 @@ fn bob_request(pdf: &[u8]) -> (KeyPair, signpdf_core::SignRequest) {
     (key, req)
 }
 
+/// From version 18: add to `req` the payment its answers give for Bob, held on a card, with this
+/// process's test issuer attesting it.
+fn make_payment(pdf: &[u8], key: &KeyPair, req: &mut signpdf_core::SignRequest) {
+    use signpdf_core::payment;
+    let env = read_envelope(pdf).unwrap();
+    let slot = env
+        .signers
+        .iter()
+        .find(|s| s.handle == "bob@example.com")
+        .unwrap();
+    let given = req.field_values.iter().cloned().collect();
+    let due = payment::due(&env.fields, &slot.id, &given).unwrap();
+    let Some(field) = env
+        .fields
+        .iter()
+        .find(|f| Some(&f.id) == due.field.as_ref())
+    else {
+        return;
+    };
+    let hold = signpdf_core::Hold {
+        reference: "pi_corpus".into(),
+        brand: signpdf_core::CardBrand::Mastercard,
+        last4: "4444".into(),
+        wallet: None,
+        at: signpdf_core::dates::utc_rfc3339(now_unix()).unwrap(),
+        keep_card: true,
+        text: "corpus".into(),
+        lang: "en".into(),
+        statement: "I agree.".into(),
+    };
+    let value = payment::value_for(&due, Some(&hold)).unwrap();
+    let claims = payment::claims_for(&env.envelope_id, field, &value).unwrap();
+    let mut claims = serde_json::to_value(claims).unwrap();
+    let now = now_unix();
+    claims["iss"] = ISSUER.into();
+    claims["aud"] = AUDIENCE.into();
+    claims["iat"] = now.into();
+    claims["exp"] = (now + 600).into();
+    claims["jti"] = "corpus-pays".into();
+    claims["nonce"] =
+        signpdf_core::compute_nonce(&key.public_sec1(), &signpdf_core::crypto::sha256_hex(pdf))
+            .into();
+    req.field_values.push((field.id.clone(), value));
+    req.attestations.push(
+        signpdf_core::oidc::testing::shared_es256()
+            .mint_typed(signpdf_core::PAYMENT_ATTESTATION_TYP, claims),
+    );
+}
+
 /// The fixture set's pinned keys plus this process's test issuer.
 fn trust_with_this_process(set: &FixtureSet) -> TrustStore {
     let mut t = set.trust();
@@ -1036,6 +1153,7 @@ fn half_signed_corpus_documents_can_be_finished_by_this_build() {
         let half = set.pdf("signed-by-alice");
         let (bob_key, mut req) = bob_request(&half);
         req.field_values = field_values_for(&half, "bob@example.com");
+        make_payment(&half, &bob_key, &mut req);
         let done = sign(&half, &bob_key, &req)
             .unwrap_or_else(|e| panic!("{}: this build cannot finish it: {e}", set.name()));
         let report = verify(&done, &trust_with_this_process(&set)).unwrap();
@@ -1047,6 +1165,9 @@ fn half_signed_corpus_documents_can_be_finished_by_this_build() {
         );
         assert_eq!(report.signatures.len(), 2);
         assert_eq!(read_envelope(&done).unwrap().schema_version, set.version);
+        let paid = set.version >= schema::PAYMENT_FROM;
+        assert_eq!(report.payments.len(), usize::from(paid), "{}", set.name());
+        assert!(report.payments.iter().all(|p| p.confirmed_by.is_some()));
     }
 }
 

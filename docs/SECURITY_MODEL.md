@@ -709,6 +709,45 @@ zone's date).
   only the service holding the salt can show which number that was. A stolen attestation key
   could vouch for any slot it can read; key windows and trusted time limit that as for ID-token
   keys (§3).
+- **Payments** (schema version 18, `spec/envelope-format.md` §4.11, §5.6). A payment is not an
+  identity method: it never changes a signer's basis, level or trust. The terms of a payment
+  field (account, payee, currency, lines, maximum, whether it is a test) are prepared terms. The
+  signer writes the field's value, so the verifier trusts none of it by itself: it computes the
+  amount again from the terms and the sealed answers, and says of the card hold only that it was
+  *recorded at signing* until a **payment attestation** counts. That is an ES256 JWS
+  (`typ` `signpdf-payment+jwt`) under the rules of a phone attestation (one shared check), from an
+  issuer listed with `attests: ["payment"]`, whose claims name this envelope, field, account,
+  reference, amount, currency and test flag, and the SHA-256 of the whole value, so the card's
+  brand and last digits, the time and the words the payer agreed to cannot be changed under it.
+  One that does not count changes no verdict and is reported (`payment_attestation_invalid`,
+  `payment_not_confirmed`). **Honest limits:** the statement rests on the attesting service's
+  key; the text drawn in the box ("hold recorded") is drawn from the value, so only a verifier
+  can say whether the hold was attested; and the file never shows a charge or a refund, which
+  happen after signing.
+- **Groups** (schema version 19, `spec/envelope-format.md` §4.12, §5.3). `allowed_emails` lists 1 to
+  50 addresses, one of which must be the verified email. It is `required_email` with several
+  values: the same comparison, on the same verified address, in both binding modes, and every
+  other rule of the slot (issuers, domain, tenant, level, methods) still holds for the person who
+  acts. It never stands beside a rule that names one person (`required_email`,
+  `required_subject`, `pin`, a phone code), so no rule can hide or loosen another. Prepare and the
+  verifier refuse a list that is empty, too long, repeats an address or breaks these rules. The
+  report and the certificate name the person by their verified email and the group only beside it.
+  **Honest limits:** the group's name is the preparer's word, as every slot's name is; the document
+  shows its whole list to everyone who has the file; and one person can act in a group's slot and
+  in another one, which is valid and reported when they complete both (`same_person_two_slots`,
+  which compares verified addresses and accounts: a mailbox several people share counts as one
+  person). A sender who needs
+  two different people names each in a slot of their own.
+- **Approvals** (schema version 19, `spec/envelope-format.md` §4.12). An approval has the identity,
+  order, time and integrity checks of a signature; only what the person is said to have done
+  differs. The slot's `action` is a prepared term, sealed by the preparer's signature, and the
+  record's `kind` is in the payload the approver's own key signs, in the audit entry and in the
+  slot's status. The verifier compares all of them (`slot_action_mismatch`), so an approval can
+  neither pass as a signature nor be relabelled later, and the box, the stamps, the
+  certificate and the signature's `/Reason` say "Approved". An envelope with approvers and no
+  signer is refused, and it is complete only when every slot has its own action. **Honest limit:**
+  other PDF software knows only signatures: it lists an approval's PAdES signature as one, with
+  the reason "Approved".
 - Verification reports *weak* slot policies, such as no issuer restriction or nothing pinned
   about who may sign, as warnings.
 
@@ -760,6 +799,14 @@ finding codes a verifier must give it (`core/signpdf-core/tests/attack/`, checke
 | A slot's level claimed rather than shown: an email-code sign-in in a slot that asks for an account or an organization | the verifier computes the level from the token and its own trust store (`kind`); the engine refuses to sign below the slot; the verifier reports `insufficient-level` | `assurance_levels::an_organization_identity_reaches_l3`, `…a_token_from_an_email_code_counts_as_one_wherever_it_is_from`, `…a_slot_requiring_evidence_needs_it_in_the_basis` |
 | A slot no signature could fill (L4, L5, an identity document, a qualified signature) | refused at preparation | `assurance_levels::prepare_refuses_a_slot_no_signature_could_fill` |
 | A phone code claimed, not shown: an attestation moved from another signature, for another number, forged, from an issuer not trusted to attest, mistyped or out of its time window | phone attestations (schema 17) are verified, not refused at preparation: the issuer needs `attests: ["phone"]` and a pinned key, the nonce binds the signature, the commitment and hint the slot; a failed one adds nothing (`phone_attestation_invalid`, `insufficient-level`). The trust rests on the attesting service's key | `phone_attestation::*`, `phone::tests::*` |
+| A payment's amount changed after sending: in the terms, in the value, or by an answer that does not match it | the terms are prepared terms (`terms_changed`); the verifier computes the total again from them and the sealed answers, exactly, rounded once (`payment_amount_mismatch`) | `payments::the_terms_cannot_change_after_sending`, `…a_value_that_is_not_what_the_terms_give_is_refused_and_never_verifies`, `…the_total_is_rounded_once_half_up` |
+| A card hold that never happened, or whose card, time or agreed words were changed | a payment attestation from an issuer trusted for `payment` covers the whole value; without one the hold is "recorded at signing, not checked with the payment processor" (`payment_not_confirmed`) | `payments::what_the_statement_covers_cannot_change_under_it`, `…a_hold_without_an_attestation_is_only_recorded`, `…a_statement_counts_only_from_an_issuer_trusted_for_payments` |
+| A true payment attestation used again: for another envelope, field, signature or signer, or a phone attestation passed off as one | the `nonce` binds it to the signature, `envelope` and `field` to the payment; the `typ` and the capability are checked first | `payments::a_statement_of_another_signature_or_document_is_not_replayed`, `…a_statement_for_one_signer_says_nothing_of_another`, `…a_phone_statement_is_not_a_payment_statement` |
+| A test payment shown as a real one, or the reverse | `test` is a prepared term, drawn in the box, always reported (`payment_test`) and always a claim of the attestation | `payments::test_and_live_payments_are_never_confused` |
+| An approval passed off as a signature, or the reverse: the wrong action for the slot, a record relabelled, or the slot's `action` changed after sending | `action` is a prepared term (`terms_changed`); the record's kind, the audit entry and the slot's status must all be the slot's own action (`slot_action_mismatch`); the box is redrawn | `approvals::a_record_of_the_wrong_kind_is_caught`, `…a_record_that_disagrees_with_its_slot_or_its_audit_entry_is_caught`, `…nobody_can_change_what_a_slot_does_after_preparing`, `…a_box_that_shows_an_approval_as_a_signature_is_caught` |
+| Someone outside a group acts for it, or the group's list or name is changed after sending | the verified email must be on the sealed list, at signing and at verification; the list and the name are prepared terms | `approvals::a_person_outside_the_list_never_fills_the_slot`, `…the_verifier_holds_the_token_to_the_list`, `…nobody_can_change_the_list_or_the_group_after_preparing`, `opening_binding::a_confirmation_at_opening_never_changes_the_action_or_the_list` |
+| A preparing client writes a list that loosens another rule (a required address beside it, an empty list), or an envelope nobody signs | refused at preparation; the verifier replays the same rules (`preparer_revision_invalid`) | `approvals::a_list_that_breaks_a_rule_is_refused_by_prepare_and_by_the_verifier`, `…an_approver_has_no_initials_field_and_someone_must_sign` |
+| A card number typed into a document | writers refuse it in text values and in payment terms (`value_card_number`, `payment_terms_invalid`), and no message repeats it; a verifier does not judge it | `payments::a_card_number_is_refused_when_typed_and_never_by_the_verifier` |
 | An identity provider's token signed with a key or algorithm that no longer proves anything | the trust list's algorithm policy: minimum key size, end dates, and only a trusted timestamp from before an end date keeps older evidence | `algorithm_policy::a_short_rsa_key_is_refused`, `…past_its_end_an_rsa_token_counts_only_under_an_earlier_timestamp`, `algorithms::tests::*` |
 | A timestamp whose algorithm has ended, used to date or rescue anything | it counts only if a later timestamp that counts covers it; judged from the end of the file back | `algorithm_policy::a_timestamp_relying_on_an_ended_algorithm_is_no_evidence`, `workflow::tests::a_later_timestamp_keeps_one_whose_algorithm_has_ended` |
 | A timestamp authority's key stolen: tokens dated at will | `tsa_distrusted` in the trust store: from `distrusted_after` its timestamps are not trusted time, other authorities under the same root still count | `tsa_distrust::a_stamp_before_the_distrust_counts_and_one_at_or_after_it_does_not`, `…one_authority_is_distrusted_without_the_others_under_the_same_root`, the shared vectors `spec/vectors/tsa-distrust/` |
@@ -939,6 +986,9 @@ verifiable for as long as anyone keeps it. The engine's rules are in
 | 14 | from 7 December 2026 | experimental, written by prepare (`SCHEMA_VERSION` = 14): version 13 with the `opening` terms, the slot's `pin` and `confirm_at_signing`, and the records' `binding` (`document`, or `opening-v1`: confirmed at opening, §2); the record payload `v3` names the binding; every signer revision is held to the closed set in both modes; versions before 14 refuse all of these (`spec/envelope-format.md` §5.3, §5.4, §6.1, §7.3) |
 | 15 | from 12 December 2026 | experimental, written by prepare for a test document only (`TEST_SCHEMA_VERSION` = 15): version 14 with `test` and the test stamp on every page; a live document stays version 14 (`LIVE_SCHEMA_VERSION`) (`spec/envelope-format.md` §4.9) |
 | 16 | from 15 December 2026 | experimental, written by prepare only for a document with smart fields (`SCHEMA_VERSION` = 16): version 15 with the fields' `name`, `condition` and `prefill`; the verifier works out the hidden fields again from each signed revision's values, rejects a hidden field with a value (`condition_hidden_filled`) and a changed locked value (`prefill_changed`); versions before 16 refuse all three members (`spec/envelope-format.md` §4.10) |
+| 17 | from 15 December 2026 | experimental, written by prepare only for a document with a slot that requires a phone code: version 16 with the slot policy's `phone_commitment` and `phone_hint` and the records' `attestations`; versions before 17 refuse them (`spec/envelope-format.md` §5.5) |
+| 18 | from 22 December 2026 | experimental, written by prepare only for a document with a payment field (`PAYMENT_FROM` = 18): version 17 with the `payment` field type and its terms, and payment attestations in the records' `attestations`; versions before 18 refuse both (`spec/envelope-format.md` §4.11, §5.6) |
+| 19 | from 23 December 2026 | experimental, written by prepare only for a document with an approver or a group (`SCHEMA_VERSION` = 19): version 18 with the slots' `action`, the kind and status `approved`, and the slot policy's `allowed_emails`; versions before 19 refuse them (`spec/envelope-format.md` §4.12, §5.3) |
 | newer | a later build | refused with "unsupported version" (see below) |
 
 **Experimental until the first hosted release.** No document written before that release
@@ -984,7 +1034,10 @@ These hold already, for every version:
 build of each supported version, each with that build's own verification report. Their reports
 from before assurance levels give `assurance` (`consumer`, `enterprise`); the corpus check reads
 it as the level today's verifier computes for the same identity (the test issuer is an account
-provider, so `consumer` is L2 and `enterprise` L3). The v13 set has the documents of the v12 set
+provider, so `consumer` is L2 and `enterprise` L3). The v19 set, 2026-12-23-4fda887, adds
+a group that signs, an approver and a group that approves to the documents of the v18 set. The v18 set, 2026-12-22-dc81c77, adds
+card payments to the documents of the v17 set (which added a phone code): held and attested, a test,
+and an optional one not made. The v13 set has the documents of the v12 set
 with Bob attaching PO-2026-118.pdf in the envelope of several documents. The v12 set has the documents of the v11 set
 with each signer's initials in their record: Bob chose `BvB` for the envelope of several
 documents and Alice kept the starting letters of her name (`AE`). The v11 set, 2026-11-14-e2c3186, has the
