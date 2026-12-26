@@ -662,6 +662,45 @@ fn the_newest_version_has_approvals_and_groups_in_the_corpus() {
     }
 }
 
+/// A date the signer may leave empty: the newest corpus has a valid document in which it was, and
+/// nothing filled it in.
+#[test]
+fn the_newest_version_has_an_optional_date_left_empty_in_the_corpus() {
+    let mut seen = 0;
+    for set in fixture_sets()
+        .into_iter()
+        .filter(|s| s.version == SCHEMA_VERSION && s.version >= schema::OPTIONAL_DATES_FROM)
+    {
+        let trust = set.trust();
+        for pdf_path in set.pdfs() {
+            let report = verify(&std::fs::read(&pdf_path).unwrap(), &trust).unwrap();
+            if !(report.valid && report.complete) {
+                continue;
+            }
+            let env = report.envelope.as_ref().unwrap();
+            for f in env
+                .fields
+                .iter()
+                .filter(|f| signpdf_core::dates::is_optional(f))
+            {
+                assert_eq!(
+                    f.value.as_deref().unwrap_or_default(),
+                    "",
+                    "{}: {} was filled in",
+                    pdf_path.display(),
+                    f.id
+                );
+                seen += 1;
+            }
+        }
+    }
+    assert!(
+        seen > 0,
+        "the v{SCHEMA_VERSION} corpus has no optional date left empty: add a fixture set from a \
+         commit whose demo writes one (scripts/make-schema-corpus.sh)"
+    );
+}
+
 /// Version 10's `stamp`: the newest corpus has a valid document whose preparer chose a word and
 /// a green box, drawn as such, and one without a choice, drawn with the legacy word on yellow.
 #[test]
@@ -1009,12 +1048,16 @@ fn field_values_for(pdf: &[u8], email: &str) -> Vec<(String, String)> {
             // Filled by the engine (a formula field from version 8 is computed); an attachment
             // field (version 13) takes files, not a value: the corpus ones are optional. A payment
             // (version 18) comes with its attestation: [`make_payment`].
-            FieldType::Signature
-            | FieldType::Initials
-            | FieldType::Date
-            | FieldType::Formula
-            | FieldType::Attachment
-            | FieldType::Payment => continue,
+            FieldType::Signature | FieldType::Initials | FieldType::Formula => continue,
+            // A date the signer is asked for: only a date signed fills itself, and one that may
+            // stay empty is left so.
+            FieldType::Date
+                if !f.signing_date
+                    && !signpdf_core::dates::may_stay_empty(env.schema_version, f) =>
+            {
+                "2026-12-01".to_string()
+            }
+            FieldType::Date | FieldType::Attachment | FieldType::Payment => continue,
         };
         values.push((f.id.clone(), value));
     }

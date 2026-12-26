@@ -224,8 +224,10 @@ pub use workflow::{
 /// terms, a total computed from the signer's answers, and the payment attestation that confirms
 /// it; v19 adds approvals (a slot's `action`, [`model::SlotAction`], and the record kind
 /// `approved`) and slots that any one address of a list may fill
-/// ([`oidc::IdentityPolicy::allowed_emails`]). See [`schema`] for the versions this build reads.
-pub const SCHEMA_VERSION: u32 = 19;
+/// ([`oidc::IdentityPolicy::allowed_emails`]); v20 lets a date that is neither required nor a
+/// *date signed* field stay empty ([`dates::may_stay_empty`]). See [`schema`] for the versions this
+/// build reads.
+pub const SCHEMA_VERSION: u32 = 20;
 
 /// The version `prepare` writes for a test document without smart fields: 15, as before smart
 /// fields, so that such documents keep the version a verifier of version 15 reads.
@@ -239,7 +241,9 @@ pub const TEST_SCHEMA_VERSION: u32 = 15;
 /// 15 refuse, so none of them passes a document whose rules it cannot check; and only a document
 /// with a slot that requires a phone code as [`schema::PHONE_FROM`] (17); and only a document with
 /// a payment field as [`schema::PAYMENT_FROM`] (18); and only a document with a slot that approves
-/// or a slot's list of allowed addresses as [`SCHEMA_VERSION`] (19, [`schema::APPROVAL_FROM`]).
+/// or a slot's list of allowed addresses as [`schema::APPROVAL_FROM`] (19); and only a document with
+/// a date the signer may leave empty, when the host asks for it
+/// ([`PrepareRequest::empty_optional_dates`]), as [`schema::OPTIONAL_DATES_FROM`].
 pub const LIVE_SCHEMA_VERSION: u32 = 14;
 
 const _: () = assert!(LIVE_SCHEMA_VERSION < TEST_SCHEMA_VERSION);

@@ -56,6 +56,7 @@ fuzz_target!(|data: &[u8]| {
         stamp: None,
         opening: None,
         test: false,
+        empty_optional_dates: true,
     };
     let _ = prepare(data, &req, &key);
 });

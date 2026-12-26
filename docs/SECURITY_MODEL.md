@@ -620,8 +620,16 @@ local time (`utc_offset`, `local_signed_at`).
 
 | Field | The signer gives | The engine writes | The verifier checks |
 | --- | --- | --- | --- |
-| date (`signing_date` absent) | any date, `YYYY-MM-DD`, or nothing | the local signing date when left empty | the value is a real date written `YYYY-MM-DD` |
+| date (`signing_date` absent) | a date, `YYYY-MM-DD`; nothing only where it may stay empty (below) | what the signer gave, never a date of its own | the value is a real date written `YYYY-MM-DD`, or nothing where it may stay empty |
 | date signed (`"signing_date": true`) | nothing (a value is refused) | the local signing date, always | the value is the local date of `signed_at` at the record's offset (UTC without one) |
+
+Only a *date signed* field fills itself. A date the signer is asked for may stay empty when it is
+not `required` and the envelope is of version 20 or later (`dates::may_stay_empty`). Everywhere else
+signing refuses an empty one (`date_empty`): a required date in every version, and an optional one in
+an older envelope, whose verifiers call a completed signature without it invalid. A date its
+condition hides has no value in any version and is not asked for. Engines before version 20 wrote the
+local signing date into a picked date the signer left empty. Documents they signed verify as before,
+and nothing in such a document tells a date the signer chose from one the engine filled in.
 
 A date field's `date_format` (`YYYY-MM-DD`, the default, `DD/MM/YYYY`, `MM/DD/YYYY`,
 `DD.MM.YYYY`, `DD-MM-YYYY`, `YYYY/MM/DD` or `YYYY.MM.DD`) says how its value is drawn, whatever
@@ -988,7 +996,8 @@ verifiable for as long as anyone keeps it. The engine's rules are in
 | 16 | from 15 December 2026 | experimental, written by prepare only for a document with smart fields (`SCHEMA_VERSION` = 16): version 15 with the fields' `name`, `condition` and `prefill`; the verifier works out the hidden fields again from each signed revision's values, rejects a hidden field with a value (`condition_hidden_filled`) and a changed locked value (`prefill_changed`); versions before 16 refuse all three members (`spec/envelope-format.md` §4.10) |
 | 17 | from 15 December 2026 | experimental, written by prepare only for a document with a slot that requires a phone code: version 16 with the slot policy's `phone_commitment` and `phone_hint` and the records' `attestations`; versions before 17 refuse them (`spec/envelope-format.md` §5.5) |
 | 18 | from 22 December 2026 | experimental, written by prepare only for a document with a payment field (`PAYMENT_FROM` = 18): version 17 with the `payment` field type and its terms, and payment attestations in the records' `attestations`; versions before 18 refuse both (`spec/envelope-format.md` §4.11, §5.6) |
-| 19 | from 23 December 2026 | experimental, written by prepare only for a document with an approver or a group (`SCHEMA_VERSION` = 19): version 18 with the slots' `action`, the kind and status `approved`, and the slot policy's `allowed_emails`; versions before 19 refuse them (`spec/envelope-format.md` §4.12, §5.3) |
+| 19 | from 23 December 2026 | experimental, written by prepare only for a document with an approver or a group (`APPROVAL_FROM` = 19): version 18 with the slots' `action`, the kind and status `approved`, and the slot policy's `allowed_emails`; versions before 19 refuse them (`spec/envelope-format.md` §4.12, §5.3) |
+| 20 | from 25 December 2026 | experimental, written by prepare only for a document with a date that is neither required nor *date signed*, and only when the host asks for it (`PrepareRequest.empty_optional_dates`; `SCHEMA_VERSION` = 20, `OPTIONAL_DATES_FROM`): the JSON of version 19, in which such a date may stay empty; versions before 20 reject a completed signature that leaves a shown date empty, as they always did (`spec/envelope-format.md` §4.4) |
 | newer | a later build | refused with "unsupported version" (see below) |
 
 **Experimental until the first hosted release.** No document written before that release
@@ -1034,7 +1043,8 @@ These hold already, for every version:
 build of each supported version, each with that build's own verification report. Their reports
 from before assurance levels give `assurance` (`consumer`, `enterprise`); the corpus check reads
 it as the level today's verifier computes for the same identity (the test issuer is an account
-provider, so `consumer` is L2 and `enterprise` L3). The v19 set, 2026-12-23-4fda887, adds
+provider, so `consumer` is L2 and `enterprise` L3). The v20 set, 2026-12-25-4187c05, adds an optional
+date left empty to the documents of the v19 set. The v19 set, 2026-12-23-4fda887, adds
 a group that signs, an approver and a group that approves to the documents of the v18 set. The v18 set, 2026-12-22-dc81c77, adds
 card payments to the documents of the v17 set (which added a phone code): held and attested, a test,
 and an optional one not made. The v13 set has the documents of the v12 set

@@ -269,7 +269,7 @@ fn parallel_policy_allows_any_order() {
 }
 
 #[test]
-fn field_values_are_drawn_on_the_page_and_dates_autofill() {
+fn field_values_are_drawn_on_the_page_and_a_date_signed_fills_itself() {
     let pdf = container::make_sample_pdf("Order form");
     let (preparer_key, req) = prepare_request(
         &pdf,
@@ -277,7 +277,10 @@ fn field_values_are_drawn_on_the_page_and_dates_autofill() {
         vec![
             sig_field("sig", "s1", 0),
             field("price", "s1", FieldType::Text, 0, 300.0),
-            field("date", "s1", FieldType::Date, 0, 360.0),
+            signpdf_core::Field {
+                signing_date: true,
+                ..field("date", "s1", FieldType::Date, 0, 360.0)
+            },
             checkbox("agree", "s1", 420.0, "I agree to the terms"),
         ],
         SigningOrder::Sequential,

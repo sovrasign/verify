@@ -1,30 +1,39 @@
 //! Dates in date fields: stored as `YYYY-MM-DD`, drawn in the format the preparer sealed in the
 //! field, and, when the engine fills them, the signer's **local** date (the device clock moved by
 //! the UTC offset the host reports), never the UTC date that is a day off near midnight for
-//! signers far from UTC. A *date signed* field takes no value from the signer, and the verifier
-//! checks it against the signing time and the offset recorded in the signature record.
+//! signers far from UTC. Only a *date signed* field is filled by the engine; it takes no value from
+//! the signer, and the verifier checks it against the signing time and the offset recorded in the
+//! signature record. A date the signer is asked for is never filled in for them.
 
 mod common;
 
 use common::*;
 use signpdf_core::dates::{self, DateFormat};
+use signpdf_core::schema::OPTIONAL_DATES_FROM;
 use signpdf_core::workflow::testing::sign_malicious;
 use signpdf_core::{
-    container, prepare, read_envelope, sign, verify, Field, FieldType, SignPdfError, SigningOrder,
-    VerificationReport,
+    container, prepare, read_envelope, sign, verify, ConditionMatch, ConditionTest, Field,
+    FieldCondition, FieldType, SignPdfError, SigningOrder, TestKind, VerificationReport,
 };
 
 /// A one-signer document for Alice with a signature field and `dates`.
 fn prepared_with(dates: Vec<Field>) -> Vec<u8> {
+    prepared_by(dates, false, None)
+}
+
+/// [`prepared_with`], with the host's choice about empty dates and one more field.
+fn prepared_by(dates: Vec<Field>, empty_optional_dates: bool, other: Option<Field>) -> Vec<u8> {
     let pdf = container::make_sample_pdf("Local dates");
     let mut fields = vec![sig_field("sig", "s1", 0)];
+    fields.extend(other);
     fields.extend(dates);
-    let (key, req) = prepare_request(
+    let (key, mut req) = prepare_request(
         &pdf,
         vec![spec("s1", "Alice", "alice@example.com", 1)],
         fields,
         SigningOrder::Sequential,
     );
+    req.empty_optional_dates = empty_optional_dates;
     prepare(&pdf, &req, &key).unwrap()
 }
 
@@ -128,35 +137,219 @@ fn a_date_signed_field_holds_the_signers_local_date() {
 
 #[test]
 fn without_an_offset_the_date_is_the_utc_date() {
-    let prepared = prepared_with(vec![
-        date_signed("signed-on", 300.0),
-        date_in("d", 360.0, None),
-    ]);
+    let prepared = prepared_with(vec![date_signed("signed-on", 300.0)]);
     let signed = alice_signs(&prepared, &[], None).unwrap();
     let env = read_envelope(&signed).unwrap();
     let rec = &env.signatures[0];
     assert_eq!(rec.utc_offset, None);
     let utc = &rec.signed_at[..10];
     assert_eq!(value_of(&signed, "signed-on").as_deref(), Some(utc));
-    // An empty date the signer may pick gets the signing date too.
-    assert_eq!(value_of(&signed, "d").as_deref(), Some(utc));
     let report = verify(&signed, &trust()).unwrap();
     assert_valid(&report);
     assert!(report.signatures[0].utc_offset.is_empty());
     assert!(report.signatures[0].local_signed_at.is_empty());
 }
 
+/// A date the signer is asked for and may leave empty.
+fn optional_date(id: &str, y: f64) -> Field {
+    Field {
+        required: false,
+        ..date_in(id, y, None)
+    }
+}
+
+/// [`prepared_with`] by a host that lets optional dates stay empty.
+fn prepared_with_empty_dates(dates: Vec<Field>) -> Vec<u8> {
+    prepared_by(dates, true, None)
+}
+
+/// The version an envelope was prepared with.
+fn version_of(pdf: &[u8]) -> u32 {
+    read_envelope(pdf).unwrap().schema_version
+}
+
+fn assert_asks_for_the_date(signed: signpdf_core::Result<Vec<u8>>, needle: &str) {
+    match signed {
+        Err(SignPdfError::Workflow(m)) => {
+            assert!(
+                m.contains(dates::CODE_DATE_EMPTY) && m.contains(needle),
+                "{m}"
+            )
+        }
+        other => panic!("expected a refusal, got {:?}", other.map(|pdf| pdf.len())),
+    }
+}
+
 #[test]
-fn an_empty_date_gets_the_local_date_too() {
-    let prepared = prepared_with(vec![date_in("d", 300.0, None)]);
-    let signed = alice_signs(&prepared, &[("d", "")], Some(-9 * 60 - 30)).unwrap();
-    let rec = &read_envelope(&signed).unwrap().signatures[0];
-    assert_eq!(rec.utc_offset.as_deref(), Some("-09:30"));
-    assert_eq!(
-        value_of(&signed, "d"),
-        dates::local_date(&rec.signed_at, -570)
-    );
+fn an_optional_date_left_empty_stays_empty() {
+    let prepared = prepared_with_empty_dates(vec![
+        date_signed("signed-on", 300.0),
+        optional_date("born", 360.0),
+    ]);
+    assert_eq!(version_of(&prepared), OPTIONAL_DATES_FROM);
+    // Left out of the request, or sent empty: the same.
+    for values in [&[][..], &[("born", "")][..], &[("born", " ")][..]] {
+        let signed = alice_signs(&prepared, values, Some(-9 * 60 - 30)).unwrap();
+        assert_eq!(value_of(&signed, "born").unwrap_or_default(), "");
+        // Only the date-signed field fills itself, and only its date is drawn.
+        let today = value_of(&signed, "signed-on").unwrap();
+        let drawn = drawn_texts(&signed);
+        assert_eq!(
+            drawn.iter().filter(|t| **t == today).count(),
+            1,
+            "{drawn:?}"
+        );
+        assert_valid(&verify(&signed, &trust()).unwrap());
+        assert_eq!(version_of(&signed), OPTIONAL_DATES_FROM);
+    }
+    // A date the signer chooses is kept, today's too.
+    let signed = alice_signs(&prepared, &[("born", "2019-05-04")], Some(0)).unwrap();
+    assert_eq!(value_of(&signed, "born").as_deref(), Some("2019-05-04"));
     assert_valid(&verify(&signed, &trust()).unwrap());
+}
+
+/// Only a document with a date that may stay empty needs the new version, and only when the host
+/// asks for it: every other one keeps the version, and so the verifiers, it had.
+#[test]
+fn only_a_document_with_an_optional_date_gets_the_new_version() {
+    let required = || date_in("start", 300.0, None);
+    for (dates, allowed, new) in [
+        (vec![optional_date("born", 300.0)], true, true),
+        (vec![required(), optional_date("born", 360.0)], true, true),
+        (vec![optional_date("born", 300.0)], false, false),
+        (vec![required()], true, false),
+        (vec![date_signed("signed-on", 300.0)], true, false),
+        // A date signed is never left empty, required or not.
+        (
+            vec![Field {
+                required: false,
+                ..date_signed("signed-on", 300.0)
+            }],
+            true,
+            false,
+        ),
+        (vec![], true, false),
+    ] {
+        let version = version_of(&prepared_by(dates.clone(), allowed, None));
+        let wanted = if new {
+            OPTIONAL_DATES_FROM
+        } else {
+            signpdf_core::LIVE_SCHEMA_VERSION
+        };
+        assert_eq!(version, wanted, "{allowed} {dates:?}");
+    }
+}
+
+#[test]
+fn a_required_date_left_empty_is_refused_in_every_version() {
+    let required = || date_in("born", 300.0, None);
+    for prepared in [
+        prepared_with(vec![required()]),
+        // The new version, which another date brings.
+        prepared_with_empty_dates(vec![required(), optional_date("other", 360.0)]),
+    ] {
+        for values in [&[][..], &[("born", "")][..], &[("born", "  ")][..]] {
+            assert_asks_for_the_date(
+                alice_signs(&prepared, values, Some(0)),
+                "required field born",
+            );
+        }
+        let signed = alice_signs(&prepared, &[("born", "2019-05-04")], Some(0)).unwrap();
+        assert_valid(&verify(&signed, &trust()).unwrap());
+    }
+}
+
+/// An envelope of an older version: its verifiers want a date, so its signer has to choose one.
+/// Nothing is filled in for them.
+#[test]
+fn an_older_envelope_asks_for_its_optional_date() {
+    let prepared = prepared_with(vec![optional_date("born", 300.0)]);
+    assert!(version_of(&prepared) < OPTIONAL_DATES_FROM);
+    for values in [&[][..], &[("born", "")][..]] {
+        assert_asks_for_the_date(alice_signs(&prepared, values, Some(0)), "date field born");
+    }
+    let signed = alice_signs(&prepared, &[("born", "2019-05-04")], Some(0)).unwrap();
+    assert_eq!(value_of(&signed, "born").as_deref(), Some("2019-05-04"));
+    assert_valid(&verify(&signed, &trust()).unwrap());
+    // Declining asks for nothing.
+    let (key, mut req) = signer_request("alice@example.com", &prepared, "s1");
+    req.decline = true;
+    sign(&prepared, &key, &req).unwrap();
+}
+
+/// The verifier's rule is each version's own: a modified client that leaves a date empty is caught
+/// in an older envelope, whose rule did not change, and for a required date in the new version.
+#[test]
+fn the_verifier_keeps_each_version_s_rule_for_an_empty_date() {
+    let empties = |env: &mut signpdf_core::Envelope| {
+        for f in env.fields.iter_mut().filter(|f| f.id == "born") {
+            f.value = None;
+        }
+    };
+    let old = prepared_with(vec![optional_date("born", 300.0)]);
+    let new = prepared_with_empty_dates(vec![
+        date_in("born", 300.0, None),
+        optional_date("other", 360.0),
+    ]);
+    for prepared in [old, new] {
+        let (key, mut req) = signer_request("alice@example.com", &prepared, "s1");
+        req.field_values = vec![("born".into(), "2019-05-04".into())];
+        let signed = sign_malicious(&prepared, &key, &req, false, &empties).unwrap();
+        assert_invalid_with(
+            &verify(&signed, &trust()).unwrap(),
+            "date field born holds ''",
+        );
+    }
+    // Nor can a revision move the envelope to the version with the other rule.
+    let old = prepared_with(vec![optional_date("born", 300.0)]);
+    let (key, mut req) = signer_request("alice@example.com", &old, "s1");
+    req.field_values = vec![("born".into(), "2019-05-04".into())];
+    let signed = sign_malicious(&old, &key, &req, false, &|env| {
+        empties(env);
+        env.schema_version = OPTIONAL_DATES_FROM;
+    })
+    .unwrap();
+    assert!(!verify(&signed, &trust()).unwrap().valid);
+}
+
+/// A date its condition hides keeps no value, is not asked for, and leaves the document valid, in
+/// every version.
+#[test]
+fn a_hidden_date_never_blocks_the_signer() {
+    for required in [true, false] {
+        for allowed in [true, false] {
+            let hidden_unless_ticked = Field {
+                required,
+                condition: Some(FieldCondition {
+                    match_: ConditionMatch::All,
+                    tests: vec![ConditionTest {
+                        field: "child".into(),
+                        test: TestKind::IsTicked,
+                        value: None,
+                        values: None,
+                    }],
+                }),
+                ..date_in("born", 300.0, None)
+            };
+            let child = Field {
+                required: false,
+                ..checkbox("child", "s1", 420.0, "I sign for a child")
+            };
+            let prepared = prepared_by(vec![hidden_unless_ticked], allowed, Some(child));
+            let new = allowed && !required;
+            assert_eq!(version_of(&prepared) == OPTIONAL_DATES_FROM, new);
+            let signed = alice_signs(&prepared, &[("child", "false")], Some(0)).unwrap();
+            assert_eq!(value_of(&signed, "born"), None);
+            assert_valid(&verify(&signed, &trust()).unwrap());
+            // Shown, it follows the rule of its version.
+            let shown = alice_signs(&prepared, &[("child", "true")], Some(0));
+            if new {
+                assert_valid(&verify(&shown.unwrap(), &trust()).unwrap());
+            } else {
+                assert_asks_for_the_date(shown, "born");
+            }
+        }
+    }
 }
 
 #[test]
@@ -279,7 +472,8 @@ fn date_terms_are_part_of_the_prepared_terms() {
         &|env| env.fields[1].signing_date = true,
     ];
     for tamper in tampers {
-        let (key, req) = signer_request("alice@example.com", &prepared, "s1");
+        let (key, mut req) = signer_request("alice@example.com", &prepared, "s1");
+        req.field_values = vec![("d".into(), "2019-05-04".into())];
         let signed = sign_malicious(&prepared, &key, &req, false, tamper).unwrap();
         assert_invalid_with(&verify(&signed, &trust()).unwrap(), "prepared terms");
     }
@@ -325,7 +519,8 @@ fn a_rewritten_utc_offset_fails_verification() {
 #[test]
 fn a_date_that_is_not_a_date_fails_verification() {
     let prepared = prepared_with(vec![date_in("d", 300.0, None)]);
-    let (key, req) = signer_request("alice@example.com", &prepared, "s1");
+    let (key, mut req) = signer_request("alice@example.com", &prepared, "s1");
+    req.field_values = vec![("d".into(), "2019-05-04".into())];
     let signed = sign_malicious(&prepared, &key, &req, false, &|env| {
         env.fields[1].value = Some("31/12/2026".into());
     })

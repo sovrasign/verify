@@ -110,6 +110,7 @@ fn nda_request(pdf: &[u8], preparer: &Identity) -> PrepareRequest {
     PrepareRequest {
         opening: None,
         test: false,
+        empty_optional_dates: false,
         title: "FFI NDA".to_string(),
         signers: vec![
             SignerSpec {

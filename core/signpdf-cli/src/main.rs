@@ -527,6 +527,11 @@ struct PrepareSpec {
     /// part of the prepared terms. Absent: "SignPDF Document <id>" on a yellow box.
     #[serde(default)]
     stamp: Option<signpdf_core::IdStamp>,
+    /// Let a date that is neither required nor a "date signed" field stay empty. The document is
+    /// then prepared in the envelope version that has this, which older verifiers refuse as newer.
+    /// Absent: its signer has to choose the date.
+    #[serde(default)]
+    empty_optional_dates: bool,
 }
 
 /// Reads a list that is there: `null` is no list, and is an error.
@@ -1279,6 +1284,7 @@ fn cmd_prepare(
     let request = PrepareRequest {
         opening: None,
         test: false,
+        empty_optional_dates: spec.empty_optional_dates,
         title: spec.title,
         signers,
         fields: spec.fields,
@@ -2351,6 +2357,7 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
     let request = PrepareRequest {
         opening: None,
         test: false,
+        empty_optional_dates: true,
         title: "Mutual NDA".into(),
         signers: vec![
             // A group (envelope schema 19): Alice or Amy signs for Example's legal team.
@@ -2539,6 +2546,13 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
                     }],
                 }),
                 ..demo_text("postal-address", 620.0)
+            },
+            // A date Bob may leave empty, and does (schema version 20): nothing fills it in.
+            Field {
+                label: Some("Renewal date".to_string()),
+                required: false,
+                field_type: FieldType::Date,
+                ..demo_text("renewal", 680.0)
             },
             // A payment (schema version 18): 30% of the total Bob's answers give, less a
             // discount, held on his card when he signs. The engine computes the amount from the
@@ -2874,6 +2888,7 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
     let request = PrepareRequest {
         opening: None,
         test: false,
+        empty_optional_dates: true,
         title: "Services agreement with schedules".into(),
         signers: vec![
             SignerSpec {
@@ -2960,6 +2975,15 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
                 Field {
                     label: Some("Purchase order".into()),
                     ..demo_field("bob-files", "s2", FieldType::Attachment, 480.0)
+                },
+                4,
+            ),
+            // From schema version 20: a date Bob may leave empty, and does.
+            on_page(
+                Field {
+                    label: Some("Date of the first audit".into()),
+                    required: false,
+                    ..demo_field("bob-audit", "s2", FieldType::Date, 360.0)
                 },
                 4,
             ),
@@ -3594,6 +3618,7 @@ mod tests {
         let request = PrepareRequest {
             opening: None,
             test: false,
+            empty_optional_dates: false,
             title: "Live TSA".into(),
             signers: vec![SignerSpec {
                 id: "s1".into(),

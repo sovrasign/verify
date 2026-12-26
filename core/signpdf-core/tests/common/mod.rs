@@ -160,6 +160,7 @@ pub fn prepare_request(
     let req = PrepareRequest {
         opening: None,
         test: false,
+        empty_optional_dates: false,
         title: "Mutual NDA".to_string(),
         signers,
         fields,

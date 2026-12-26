@@ -27,7 +27,7 @@ use signpdf_core::{
     add_document_timestamp, completion_certificate, container, prepare, sign, verify, AuditAction,
     Envelope, Field, FieldType, IdentityPolicy, Jwk, KeyWindow, Level, Method, PinnedKey,
     RecordKind, Rect, Severity, SignatureDrawing, SignerStatus, SigningOrder, SlotAction,
-    TimestampPolicy, TrustedAttestor, VerificationReport, LIVE_SCHEMA_VERSION, SCHEMA_VERSION,
+    TimestampPolicy, TrustedAttestor, VerificationReport, LIVE_SCHEMA_VERSION,
 };
 
 const ALICE: &str = "alice@example.test";
@@ -245,7 +245,6 @@ fn reseal(env: &mut Envelope, key: &KeyPair) {
 #[test]
 fn an_approval_completes_its_slot_and_is_never_called_a_signature() {
     let prepared = approval_first();
-    assert_eq!(SCHEMA_VERSION, 19);
     assert_eq!(APPROVAL_FROM, 19);
     assert_eq!(read_envelope(&prepared).unwrap().schema_version, 19);
     let half = approved(&prepared, CAROL);
