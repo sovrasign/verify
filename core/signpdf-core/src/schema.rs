@@ -124,6 +124,7 @@ pub fn decode_envelope(bytes: &[u8]) -> Result<Envelope> {
 
 /// Decode an envelope of supported version `version` with that version's decoder.
 fn decode_supported(version: u64, bytes: &[u8]) -> Result<Envelope> {
+    const OPTIONAL_DATES: u64 = OPTIONAL_DATES_FROM as u64;
     match version {
         3 => v3::decode(bytes),
         4 => v4::decode(bytes),
@@ -142,6 +143,7 @@ fn decode_supported(version: u64, bytes: &[u8]) -> Result<Envelope> {
         17 => v17::decode(bytes),
         18 => v18::decode(bytes),
         19 => v19::decode(bytes),
+        OPTIONAL_DATES => optional_dates::decode(bytes),
         // `support` and this table must list the same versions.
         v => Err(SignPdfError::Workflow(format!(
             "internal error: no decoder for supported envelope schema version {v}"
@@ -235,6 +237,7 @@ pub fn encode_envelope(env: &Envelope) -> Result<Vec<u8>> {
         17 => v17::encode(env),
         18 => v18::encode(env),
         19 => v19::encode(env),
+        OPTIONAL_DATES_FROM => optional_dates::encode(env),
         v if support(u64::from(v)) == VersionSupport::Newer => {
             Err(newer_version_error(u64::from(v)))
         }
@@ -679,6 +682,27 @@ mod v19 {
 /// The first version with approvals (a slot's `action`, the record kind `approved`) and slots
 /// for a group (`allowed_emails`).
 pub const APPROVAL_FROM: u32 = 19;
+
+/// The first version in which a date the signer may leave empty stays empty
+/// ([`crate::dates::may_stay_empty`]). The one place that gives this version its number.
+pub const OPTIONAL_DATES_FROM: u32 = 20;
+
+/// Version [`OPTIONAL_DATES_FROM`]: the JSON of version 19, with one other rule for what a signer's
+/// revision may hold. A date field that is neither required nor *date signed* may have no value.
+/// Before it, a completed signature with such a field empty is invalid, so an older verifier has
+/// to refuse the document as newer, not call it invalid.
+mod optional_dates {
+    use super::*;
+
+    pub(super) fn decode(bytes: &[u8]) -> Result<Envelope> {
+        let value = levels_json(bytes, OPTIONAL_DATES_FROM)?;
+        decode_with_initials_rule(value, OPTIONAL_DATES_FROM)
+    }
+
+    pub(super) fn encode(env: &Envelope) -> Result<Vec<u8>> {
+        encode_with_initials_rule(env, OPTIONAL_DATES_FROM)
+    }
+}
 
 /// Whether `env` holds a member or a value of version 19.
 fn holds_approval_terms(env: &Envelope) -> bool {

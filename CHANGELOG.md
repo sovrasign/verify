@@ -14,6 +14,16 @@ While a version is being prepared its heading says `unreleased`; tagging it give
 
 ## [0.3.0] - unreleased
 
+- Only a "date signed" field fills itself (Run 80). The engine wrote the day of signing into every
+  date the signer left empty, a date of birth too. Now a required date left empty refuses the
+  signature (`date_empty`), in every schema version, and a date that is not required may stay empty
+  in an envelope of schema 20: it holds no value and nothing is drawn. Schema 20 has the JSON of
+  schema 19. `prepare` writes it only for a document with such a date, and only when the host sets
+  `PrepareRequest.empty_optional_dates` (off by default); every other document is written as before,
+  byte for byte. In an envelope of an older schema the rule verifiers apply is unchanged, so signing
+  asks for an optional date too. Documents signed before keep their verdict. `dates::may_stay_empty`
+  tells a host which rule a field follows (`spec/envelope-format.md` §4.4; `docs/SECURITY_MODEL.md`
+  §4, "Local dates"). Verifies schema versions 3 to 20.
 - Approvals and groups (envelope schema 19, Run 78). A slot's `action` can be `approve`: the person
   approves the document instead of signing it, with the same identity, order, time and integrity
   checks. The record, the audit entry and the slot's status say `approved`, and the signature box,

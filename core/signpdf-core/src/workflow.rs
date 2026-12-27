@@ -143,6 +143,14 @@ pub struct PrepareRequest {
     /// test environment.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub test: bool,
+    /// Let the dates that are neither required nor *date signed* stay empty
+    /// ([`crate::dates::may_stay_empty`]): a document with one is then prepared in version
+    /// [`schema::OPTIONAL_DATES_FROM`], which older engines refuse as newer. False, the default:
+    /// the document keeps the version it would have had, and its signer has to choose the date. A
+    /// host turns it on once every engine that reads its documents knows that version. The
+    /// envelope keeps its version for life, whatever the host does later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub empty_optional_dates: bool,
 }
 
 /// A request to sign (or decline) a document.
@@ -156,8 +164,10 @@ pub struct SignRequest {
     /// verified identity"; when set it must match the slot the identity resolves to.
     pub signer_id: String,
     /// `field_id` → value for non-signature fields. Dates are given as `YYYY-MM-DD` (and drawn
-    /// in the field's `date_format`). Date fields left empty, and every *date signed* field
-    /// (which takes no value), are filled with the signer's local signing date.
+    /// in the field's `date_format`). Only a *date signed* field, which takes no value, is filled
+    /// with the signer's local signing date; a date the signer is asked for and leaves empty
+    /// stays empty where that is allowed ([`crate::dates::may_stay_empty`]), or refuses the
+    /// signature.
     pub field_values: Vec<(String, String)>,
     pub decline: bool,
     /// The participant **approves** the document, in a slot that approves
@@ -1350,9 +1360,14 @@ fn prepare_inner(
             // A live document keeps version 14, byte for byte what earlier builds wrote; only a test
             // document needs version 15, only a document with smart fields version 16, only one with a
             // slot that requires a phone code version 17, only one with a payment field version 18,
-            // and only one with an approver or a slot's allowed addresses version 19
+            // only one with an approver or a slot's allowed addresses version 19, and only one with
+            // a date that may stay empty, where the host allows it, `OPTIONAL_DATES_FROM`
             // ([`LIVE_SCHEMA_VERSION`]), which older verifiers refuse rather than misread.
-            schema_version: if request.signers.iter().any(|s| {
+            schema_version: if request.empty_optional_dates
+                && request.fields.iter().any(dates::is_optional)
+            {
+                schema::OPTIONAL_DATES_FROM
+            } else if request.signers.iter().any(|s| {
                 s.action == SlotAction::Approve || s.identity_policy.allowed_emails.is_some()
             }) {
                 schema::APPROVAL_FROM
@@ -2487,7 +2502,7 @@ fn fill_signer_fields(
                 ))
             })?
         } else if field.field_type == FieldType::Date {
-            // Stored as YYYY-MM-DD; an empty value is the signing date, filled below.
+            // Stored as YYYY-MM-DD; empty is no answer (a date-signed field is filled below).
             let date = val.trim();
             if field.signing_date && !date.is_empty() {
                 return Err(SignPdfError::Workflow(format!(
@@ -2539,20 +2554,49 @@ fn fill_signer_fields(
         )));
     }
     settle_payment(env, signer_id, &hidden)?;
-    // Date fields left empty, and the date-signed ones, get the signer's local date: the
-    // device clock moved by the UTC offset the host reported (the UTC date without one).
+    // The date-signed fields, and only those, get the signer's local date: the device clock
+    // moved by the UTC offset the host reported (the UTC date without one).
     let today = dates::local_date(now, request.utc_offset_minutes.unwrap_or(0))
         .unwrap_or_else(|| now.get(..10).unwrap_or(now).to_string());
-    for f in env.fields.iter_mut().filter(|f| {
-        f.assigned_signer == signer_id && f.field_type == FieldType::Date && !hidden.contains(&f.id)
-    }) {
-        if f.signing_date || f.value.as_deref().unwrap_or("").is_empty() {
-            f.value = Some(today.clone());
-        }
+    for f in env
+        .fields
+        .iter_mut()
+        .filter(|f| f.assigned_signer == signer_id && f.signing_date && !hidden.contains(&f.id))
+    {
+        f.value = Some(today.clone());
     }
+    check_dates_given(env, signer_id, &hidden)?;
     // Required fields, and one choice at most per radio group.
     check_signer_fields(env, signer_id, &hidden).map_err(SignPdfError::Workflow)?;
     Ok(attached)
+}
+
+/// Refuse a signature that leaves empty a date the signer has to choose: a required one, in every
+/// version, and in an envelope older than [`schema::OPTIONAL_DATES_FROM`] an optional one too, since
+/// its verifiers would call the signature invalid. The code lets a host say why.
+fn check_dates_given(env: &Envelope, signer_id: &str, hidden: &BTreeSet<String>) -> Result<()> {
+    let empty = env.fields.iter().find(|f| {
+        f.assigned_signer == signer_id
+            && f.field_type == FieldType::Date
+            && !hidden.contains(&f.id)
+            && f.value.as_deref().unwrap_or("").is_empty()
+            && !dates::may_stay_empty(env.schema_version, f)
+    });
+    match empty {
+        None => Ok(()),
+        Some(f) if f.required => Err(SignPdfError::Workflow(format!(
+            "required field {} was not filled: choose a date ({})",
+            f.id,
+            dates::CODE_DATE_EMPTY
+        ))),
+        Some(f) => Err(SignPdfError::Workflow(format!(
+            "date field {} is empty, and an envelope of version {} cannot be signed with an empty \
+             date: choose a date ({})",
+            f.id,
+            env.schema_version,
+            dates::CODE_DATE_EMPTY
+        ))),
+    }
 }
 
 /// Settle the payment field of signer `signer_id`, if a visible one: without a value, record that
@@ -5327,15 +5371,17 @@ fn check_signer_fields(
                 "more than one option of radio group '{group}' is selected"
             ));
         }
-        // The engine fills every date of a signer who signs, as YYYY-MM-DD.
-        if f.field_type == FieldType::Date
-            && f.value.as_deref().and_then(dates::parse_iso_date).is_none()
-        {
-            return Err(format!(
-                "date field {} holds '{}', not a date written YYYY-MM-DD",
-                f.id,
-                f.value.as_deref().unwrap_or_default()
-            ));
+        // Every date of a signer who signs is written YYYY-MM-DD. From version
+        // `OPTIONAL_DATES_FROM` an optional one may be empty; before it, none may.
+        if f.field_type == FieldType::Date {
+            let v = f.value.as_deref().unwrap_or_default();
+            let left_empty = v.is_empty() && dates::may_stay_empty(env.schema_version, f);
+            if !left_empty && dates::parse_iso_date(v).is_none() {
+                return Err(format!(
+                    "date field {} holds '{v}', not a date written YYYY-MM-DD",
+                    f.id
+                ));
+            }
         }
         if f.field_type == FieldType::Number {
             if let Some(v) = f.value.as_deref().filter(|v| !v.is_empty()) {

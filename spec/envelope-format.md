@@ -1,9 +1,9 @@
 # SignPDF envelope format
 
 **Status:** experimental until the first hosted release (§13.1); open items in §14.
-**Envelope schema version:** 19 (the newest this specification describes).
+**Envelope schema version:** 20 (the newest this specification describes).
 **Oldest supported version:** 3.
-**Specification revision:** 19.0 (2026-12-23).
+**Specification revision:** 20.0 (2026-12-25).
 **Licence:** this text is licensed under CC BY 4.0 (`LICENSES/CC-BY-4.0.txt`); the test vectors
 it refers to are CC0 (`LICENSES/CC0-1.0.txt`).
 **Copyright:** 2026 Sovrasign LLC and contributors.
@@ -163,8 +163,9 @@ timestamp; their record's `signed_prefix_len` then includes it.
 
 ## 4. The envelope
 
-### 4.1 Members (schema version 19)
+### 4.1 Members (schema version 20)
 
+Version 20 has the members of version 19; it changes only when a `date` field may be empty (§4.4).
 Version 19 has the members of version 18, with the slots' `action`, the status and record kind
 `approved`, and the slot policy's `allowed_emails` (§4.12, §5.3). Version 18 has the members of version 17, with payment fields (§4.11) and the payment
 attestations of §5.6 in the records' `attestations`. Version 17 has the members of version 16, with the slot policy's `phone_commitment` and
@@ -241,6 +242,12 @@ and from version 16, `name`, `condition` and `prefill` (§4.10), and from versio
 - `date`: `YYYY-MM-DD` whatever `date_format` (`YYYY-MM-DD`, `DD/MM/YYYY`, `MM/DD/YYYY`,
   `DD.MM.YYYY`, `DD-MM-YYYY`, which only change what is drawn). A `signing_date` field holds the
   signer's local date at signing: `signed_at` moved by the record's `utc_offset` (§6.1).
+  Any other `date` field holds the date its signer gave, and a writer MUST NOT fill in one they left
+  empty. In a completed slot a `date` field that is shown (§4.10) MUST hold a date
+  (`field_value_invalid`), with one exception from version 20: a field that is neither `required` nor
+  a `signing_date` field may have no value or an empty one. A writer uses version 20 only for an
+  envelope with such a field; a writer that keeps an older version for it MUST NOT let the signer
+  leave it empty.
 - `checkbox` and `radio`: `true` or `false`; at most one `true` per radio `group`, all of one
   group assigned to one signer.
 - `dropdown`: one of `options`.
@@ -1258,6 +1265,7 @@ experimental version may change in place and its corpus fixtures are then replac
 | 17 | phone codes: the slot policy's `phone_commitment` and `phone_hint` (§5.3), the records' `attestations` and the trust store's `attests` (§5.5, §9.1); written only when a slot requires `phone` |
 | 18 | payments: `payment` fields (§4.11) and payment attestations in the records' `attestations` (§5.6); written only when an envelope has a payment field |
 | 19 | approvals and groups: the slot's `action`, the kind and status `approved`, and the slot policy's `allowed_emails` (§4.12, §5.3); written only when a slot has one of them |
+| 20 | no new member: a `date` field that is neither `required` nor `signing_date` may stay empty (§4.4); written only when an envelope has such a field |
 
 ### 13.2 Unknown versions
 

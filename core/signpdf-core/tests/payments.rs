@@ -21,7 +21,7 @@ use signpdf_core::{
     compute_nonce, container, prepare, read_envelope, sign, verify, CardBrand, Field,
     FieldCondition, FieldType, FormulaSpec, Hold, Method, NumberFormat, PaymentLine, PaymentTerms,
     Prefill, SigningOrder, SlotAction, TrustStore, Wallet, LIVE_SCHEMA_VERSION,
-    PAYMENT_ATTESTATION_TYP, SCHEMA_VERSION,
+    PAYMENT_ATTESTATION_TYP,
 };
 
 const EMAIL: &str = "alice@example.com";
@@ -617,7 +617,10 @@ fn from_version_19_the_action_decides_who_pays() {
     for role in ["approver", "CC", "Client"] {
         let pdf = with_approver(role, "s1").expect(role);
         let report = verify(&pdf, &trust()).unwrap();
-        assert_eq!(report.envelope.unwrap().schema_version, SCHEMA_VERSION);
+        assert_eq!(
+            report.envelope.unwrap().schema_version,
+            signpdf_core::schema::APPROVAL_FROM
+        );
         assert!(report.integrity_ok, "{role}: {:?}", report.messages);
     }
     // The approver does not pay, whatever the role.

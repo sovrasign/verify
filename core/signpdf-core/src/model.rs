@@ -96,8 +96,9 @@ pub struct Field {
     /// Date fields only: a *date signed* field. The engine fills it with the signer's local date
     /// when they sign (see [`crate::dates`]) and the signer gives it no value; the verifier
     /// checks it against the signing time and the UTC offset in the signature record. Without
-    /// it a date field takes any date the signer picks, and the local signing date when left
-    /// empty. Part of the prepared terms; omitted from the JSON when false.
+    /// it a date field takes any date the signer picks; left empty it is never filled in, and
+    /// whether it may stay empty is [`crate::dates::may_stay_empty`]'s answer. Part of the prepared
+    /// terms; omitted from the JSON when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub signing_date: bool,
     /// Number fields only, and required for them (envelope schema version 7): the decimal

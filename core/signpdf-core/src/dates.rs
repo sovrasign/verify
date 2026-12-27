@@ -12,6 +12,27 @@ use serde::{Deserialize, Serialize};
 use time::format_description::well_known::Rfc3339;
 use time::{Date, Month, OffsetDateTime, UtcOffset};
 
+use crate::model::{Field, FieldType};
+use crate::schema::OPTIONAL_DATES_FROM;
+
+/// Code (signing): a date left empty that this envelope's version does not let stay empty.
+pub const CODE_DATE_EMPTY: &str = "date_empty";
+
+/// Whether `f` is a date the signer is asked for and may leave empty: neither required nor a
+/// *date signed* field, which the engine fills.
+pub fn is_optional(f: &Field) -> bool {
+    f.field_type == FieldType::Date && !f.signing_date && !f.required
+}
+
+/// Whether the date field `f` may have no value once its signer has signed, in an envelope of
+/// version `schema_version`: an optional one, from version [`OPTIONAL_DATES_FROM`]. In an older
+/// envelope every shown date holds one, and its verifiers call the signature invalid without it,
+/// so signing asks for the date. Nothing fills it in: only a *date signed* field gets the day of
+/// signing. A field its condition hides has no value in any version, and is not asked for.
+pub fn may_stay_empty(schema_version: u32, f: &Field) -> bool {
+    schema_version >= OPTIONAL_DATES_FROM && is_optional(f)
+}
+
 /// The westernmost UTC offset in use (UTC−12:00), in minutes.
 pub const MIN_UTC_OFFSET_MINUTES: i32 = -12 * 60;
 /// The easternmost UTC offset in use (UTC+14:00), in minutes.

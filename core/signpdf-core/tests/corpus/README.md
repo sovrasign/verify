@@ -104,6 +104,11 @@ corpus/
                           envelope of several documents Carol approves in a box that says so and
                           Dan approves for the group "Finance team"; tests/approvals.rs
                           checks the rules and their tampering
+  v20/
+    2026-12-25-4187c05/   optional dates: the v19 documents in schema 20; Bob leaves an optional
+                          date empty in the NDA ("Renewal date") and in the envelope of several
+                          documents ("Date of the first audit"), and nothing fills it in;
+                          tests/local_dates.rs checks the rules and their tampering
   newer/
     schema-v1000.pdf      a sound document whose envelope claims version 1000
 ```
@@ -171,7 +176,8 @@ it), and `SOURCE.txt` with the commit, toolchain and commands.
 - and, from v18, a confirmed card hold for an amount computed from formula lines, a test payment
   and an optional payment that was not made (`tests/payments.rs`);
 - and, from v19, a signature for a group, an approval, and an approval for a group
-  (`tests/approvals.rs`).
+  (`tests/approvals.rs`);
+- and, from v20, an optional date left empty (`tests/local_dates.rs`).
 
 `newer/schema-v1000.pdf` is used by the FFI tests, the WASM tests and `web/verifier/versions.mjs`
 to check that a document from a newer build is refused with the "unsupported version" error
