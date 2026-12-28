@@ -1,0 +1,70 @@
+Example Verify Certificate of Completion
+A summary, not proof: anyone can produce a page like this one. What proves the signatures is the
+signed PDF itself, checked with Example Verify.
+Document: Pool rules
+Envelope id: {envelope id}
+Public form: version 2
+  The sender states that this document is a public form: many people can open it with the same
+  link. The first signer was not named in advance.
+  This check proves which email address signed and that nothing changed since. It does not prove
+  that the sender received this copy.
+  Every copy of this form has the same envelope id, which is the document ID in the PDF. The
+  SHA-256 on this certificate belongs to this signed copy only.
+Open in the sending service:
+https://forms.example.com/about-public-links#0b2f7a52-6f0f-4c0e-9a3e-5d1f6f1f2a3b.2
+Signed PDF SHA-256: {sha256}
+Signed PDF size: {n} bytes
+Verdict
+VALID - intact, and every identity is anchored in the verifier's trust store
+Status: completed - all signers signed
+Signing times: no trusted timestamp yet; the times below are the signers' device clocks, not
+independently confirmed
+Audit log: intact Signing order: respected
+Form published by
+prepared: VALID - olive@example.com via https://issuer.test (trusted)
+Method used: Own account
+Assurance: L1 Email (confirmed with their own account at https://issuer.test)
+Time: {day} {time} UTC (signer's device clock, not independently confirmed) Verification
+code: {code}
+Made after {day} {time} UTC (identity token issued) and before: no trusted timestamp yet
+Signers
+1. Olive Walker <olive@example.com> (Landlord) - order 2 - Signed
+   signed: VALID - olive@example.com via https://issuer.test (trusted)
+   Method used: Own account
+   Assurance: L1 Email (confirmed with their own account at https://issuer.test)
+   Time: {day} {time} UTC (signer's device clock, not independently confirmed) Verification
+   code: {code}
+   Made after {day} {time} UTC (identity token issued) and before: no trusted timestamp yet
+   Filled in after the first signer signed: Title, How long
+2. First signer <vera@example.com> (Tenant) - order 1 - Signed
+   signed: VALID - vera@example.com via https://issuer.test (trusted)
+   Method used: Email code
+   Assurance: L1 Email (email confirmed with a one-time code from https://issuer.test)
+   Time: {day} {time} UTC (signer's device clock, not independently confirmed) Verification
+   code: {code}
+   Made after {day} {time} UTC (identity token issued) and before: no trusted timestamp yet
+Field values
+Full name (Text, signer s2): Vera Visitor
+Apartment (Text, signer s2): 12B
+Title (Text, signer s1): Manager
+Name (Text, signer s1): olive walker
+Email (Text, signer s1): olive@example.com
+Building (Text, signer s1): Building 4
+term1 (Radio, signer s1): false
+term2 (Radio, signer s1): true
+pets (Checkbox, signer s1): false
+date (Date, signer s1): {day}
+Filled in by the sender before sending
+Building: Building 4 (Olive Walker could change it and kept it)
+Audit trail
+#0 {day} {time} UTC Prepared by olive@example.com [{code}]
+    prepared 'Pool rules' for 2 signer(s); preparer verified as olive@example.com via
+    https://issuer.test
+#1 {day} {time} UTC Signed by vera@example.com [{code}]
+    vera@example.com signed (revision 0); verified as vera@example.com via https://issuer.test
+#2 {day} {time} UTC Signed by olive@example.com [{code}]
+    olive@example.com signed (revision 1); verified as olive@example.com via https://issuer.test
+This certificate summarizes one verification of the signed PDF named above by its SHA-256, with
+the trust settings of the computer that produced it. It is not itself signed: to rely on it,
+verify that signed PDF with Example Verify. Other PDF software can check that the file is
+intact, but not who signed it.

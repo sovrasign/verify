@@ -72,6 +72,7 @@ pub mod pattern;
 pub mod payment;
 pub mod phone;
 mod placement;
+pub mod public_form;
 pub mod schema;
 pub mod timestamp;
 pub mod trust;
@@ -92,7 +93,9 @@ pub use error::{Result, SignPdfError};
 pub use keystore::{FileKeyStore, Identity, KeyStore};
 
 pub use algorithms::{Algorithm, AlgorithmPolicy, AlgorithmPolicyStatus, AlgorithmRule};
-pub use certificate::{completion_certificate, completion_certificate_named};
+pub use certificate::{
+    completion_certificate, completion_certificate_for_form, completion_certificate_named,
+};
 pub use conditions::{
     check_conditions, Condition, ConditionField, ConditionFieldError, NumberComparison,
     CODE_LATER_RECIPIENT, CODE_LOOP, CODE_UNKNOWN_FIELD,

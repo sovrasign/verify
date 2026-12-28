@@ -16,8 +16,8 @@
 use std::cell::RefCell;
 
 use signpdf_core::{
-    completion_certificate, completion_certificate_named, verify, verify_at, PublishedJwks,
-    SignPdfError, TrustStore,
+    completion_certificate, completion_certificate_for_form, completion_certificate_named, verify,
+    verify_at, PublishedJwks, SignPdfError, TrustStore,
 };
 
 #[cfg(feature = "signing")]
@@ -283,6 +283,39 @@ pub unsafe extern "C" fn signpdf_certificate_named(
         let name = std::str::from_utf8(name)
             .map_err(|_| (ERR_DECODE, "the product name must be UTF-8".to_string()))?;
         completion_certificate_named(pdf, &trust, name).map_err(verify_err)
+    })())
+}
+
+/// [`signpdf_certificate_named`] for a document signed on one of the host's public forms: `page` is
+/// the address (UTF-8) of the form's page that the host recognized as its own in the report's
+/// `service_link`, without its `#...`. The certificate then says what the document proves about the
+/// form (`signpdf_core::completion_certificate_for_form`); for any other document it is
+/// [`signpdf_certificate_named`]'s. Result: the PDF bytes.
+///
+/// # Safety
+/// Pointer/length pairs must describe readable memory.
+#[no_mangle]
+pub unsafe extern "C" fn signpdf_certificate_for_form(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    trust_ptr: *const u8,
+    trust_len: usize,
+    name_ptr: *const u8,
+    name_len: usize,
+    page_ptr: *const u8,
+    page_len: usize,
+) -> i32 {
+    let pdf = bytes(pdf_ptr, pdf_len);
+    let trust = bytes(trust_ptr, trust_len);
+    let name = bytes(name_ptr, name_len);
+    let page = bytes(page_ptr, page_len);
+    finish((|| {
+        let trust = trust_from(trust)?;
+        let utf8 = |b, what| {
+            std::str::from_utf8(b).map_err(|_| (ERR_DECODE, format!("the {what} must be UTF-8")))
+        };
+        let (name, page) = (utf8(name, "product name")?, utf8(page, "form's page")?);
+        completion_certificate_for_form(pdf, &trust, name, page).map_err(verify_err)
     })())
 }
 

@@ -118,6 +118,12 @@ if (
   console.error("named certificate failed", named.code);
   process.exit(1);
 }
+// A document that is no public form's copy has the same certificate, whatever page the host names.
+const noForm = call("signpdf_certificate_for_form", pdf, trust, encode("Example Verify"), encode("https://forms.example.com/about"));
+if (noForm.code !== 0 || new TextDecoder("latin1").decode(noForm.out) !== namedText) {
+  console.error("the certificate for a form changed a document that is none", noForm.code);
+  process.exit(1);
+}
 if (call("signpdf_certificate_named", pdf, trust, encode(" ")).code === 0) {
   console.error("a blank product name was accepted");
   process.exit(1);
