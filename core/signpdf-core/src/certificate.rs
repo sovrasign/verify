@@ -11,6 +11,7 @@ use crate::error::{Result, SignPdfError};
 use crate::model::{RecordKind, SlotAction};
 use crate::oidc::{Basis, Method};
 use crate::pades::winansi_literal;
+use crate::public_form::PublicForm;
 use crate::trust::TrustStore;
 use crate::workflow::{self, human_time, SignatureStatus, VerificationReport};
 
@@ -47,6 +48,31 @@ pub fn completion_certificate_named(
     trust: &TrustStore,
     product: &str,
 ) -> Result<Vec<u8>> {
+    check_product(product)?;
+    let report = workflow::verify(pdf, trust)?;
+    Ok(render_named(&report, product))
+}
+
+/// [`completion_certificate_named`] for a document signed on one of the host's public forms, whose
+/// preparer's link is `form_page` followed by `#<form id>.<version>` ([`PublicForm::of`]). It adds
+/// what the document proves about the form, names the first signer by the address they proved
+/// instead of the slot's placeholder, and lists what later signers filled in after they signed.
+///
+/// The host passes the page only when it recognizes it as its own and trusts who prepared the
+/// document. For any document that is not a copy of such a form the certificate is exactly
+/// [`completion_certificate_named`]'s.
+pub fn completion_certificate_for_form(
+    pdf: &[u8],
+    trust: &TrustStore,
+    product: &str,
+    form_page: &str,
+) -> Result<Vec<u8>> {
+    check_product(product)?;
+    let report = workflow::verify(pdf, trust)?;
+    Ok(render_for_form(&report, product, form_page))
+}
+
+fn check_product(product: &str) -> Result<()> {
     if product.is_empty()
         || product.len() > MAX_CERTIFICATE_PRODUCT_LEN
         || !product.bytes().all(|b| (b' '..=b'~').contains(&b))
@@ -57,8 +83,7 @@ pub fn completion_certificate_named(
              ASCII characters, without spaces around it"
         )));
     }
-    let report = workflow::verify(pdf, trust)?;
-    Ok(render_named(&report, product))
+    Ok(())
 }
 
 /// Render a certificate from an existing verification report.
@@ -68,6 +93,22 @@ pub fn render(report: &VerificationReport) -> Vec<u8> {
 
 /// [`render`] naming `product` ([`completion_certificate_named`]).
 pub fn render_named(report: &VerificationReport, product: &str) -> Vec<u8> {
+    render_with(report, product, None)
+}
+
+/// [`render_named`] for a public form ([`completion_certificate_for_form`]).
+pub fn render_for_form(report: &VerificationReport, product: &str, form_page: &str) -> Vec<u8> {
+    match PublicForm::of(report, form_page) {
+        Some(form) => render_with(&form.named(report), product, Some(&form)),
+        None => render_named(report, product),
+    }
+}
+
+fn render_with(
+    report: &VerificationReport,
+    product: &str,
+    public_form: Option<&PublicForm>,
+) -> Vec<u8> {
     let mut lines: Vec<Line> = Vec::new();
     let env = report.envelope.as_ref();
     lines.push(Line::Title(format!("{product} Certificate of Completion")));
@@ -100,6 +141,9 @@ pub fn render_named(report: &VerificationReport, product: &str) -> Vec<u8> {
                 d.source_digest
             )));
         }
+    }
+    if let Some(form) = public_form {
+        push_public_form(&mut lines, form);
     }
     if let Some(link) = &report.service_link {
         // The preparer's link back to the service that sent the envelope (never part of the
@@ -187,7 +231,12 @@ pub fn render_named(report: &VerificationReport, product: &str) -> Vec<u8> {
     lines.push(Line::Blank);
 
     if let Some(p) = &report.preparer {
-        lines.push(Line::Heading("Prepared by".into()));
+        lines.push(Line::Heading(
+            // Nobody was sent a form's copy: who prepared it published it.
+            public_form
+                .map_or("Prepared by", |_| "Form published by")
+                .into(),
+        ));
         push_status(&mut lines, p, None);
         lines.push(Line::Blank);
     }
@@ -231,6 +280,12 @@ pub fn render_named(report: &VerificationReport, product: &str) -> Vec<u8> {
             }
             if let Some(st) = report.signatures.iter().find(|x| x.signer_id == s.id) {
                 push_status(&mut lines, st, Some("   "));
+            }
+            if let Some(names) = public_form.and_then(|f| f.filled_by(&s.id)) {
+                lines.push(Line::Text(format!(
+                    "   Filled in after the first signer signed: {}",
+                    names.join(", ")
+                )));
             }
         }
     }
@@ -359,6 +414,29 @@ pub fn render_named(report: &VerificationReport, product: &str) -> Vec<u8> {
     )));
 
     layout_pdf(&lines, product)
+}
+
+/// What the document proves about the public form it is a copy of, and what it does not.
+fn push_public_form(lines: &mut Vec<Line>, form: &PublicForm) {
+    lines.push(Line::Text(format!("Public form: version {}", form.version)));
+    for text in [
+        "The sender states that this document is a public form: many people can open it with the \
+         same link. The first signer was not named in advance.",
+        "This check proves which email address signed and that nothing changed since. It does not \
+         prove that the sender received this copy.",
+        "Every copy of this form has the same envelope id, which is the document ID in the PDF. \
+         The SHA-256 on this certificate belongs to this signed copy only.",
+    ] {
+        lines.push(Line::Text(format!("  {text}")));
+    }
+    if let Some(closing) = &form.closing_unproven {
+        lines.push(Line::Text(format!(
+            "  The sender wrote a closing date into this form: {}. No trusted timestamp shows that \
+             this copy was signed before then. The signing time comes from the signer's device, \
+             and its clock can be wrong.",
+            human_time(closing)
+        )));
+    }
 }
 
 /// A field's value for the certificate. A number or a formula result as the field draws it on the

@@ -71,6 +71,14 @@ While a version is being prepared its heading says `unreleased`; tagging it give
   `email-code`; for one it states no `kind` for, it is `not-specified` and the words are "Not
   specified". Only words change: the method, the level (L1) and every verdict are as before, for
   existing documents too.
+- The certificate of completion of a document signed on a public form (Run 77). A host that
+  publishes forms many people open with the same link names the form's page, and
+  `completion_certificate_for_form` (WebAssembly: `signpdf_certificate_for_form`) then says what the
+  document proves about it: the form's version, that the first signer was not named in advance, by
+  which address that person signed (not the slot's placeholder name), what later signers and
+  approvers filled in after them, and a closing date that no trusted timestamp backs. It leaves out the warning that the
+  form's open slot pins no email, which those lines replace. For every other document it is
+  `completion_certificate_named`'s certificate, byte for byte. No verdict, report or format changes.
 - One sign-in for "Sign it myself", and phone codes confirmed at opening (Run 72). A new
   assessment method `account-session` (L1): a token whose `acr` is
   `urn:signpdf:acr:account-session`, the signing service's word that the person who prepared the
