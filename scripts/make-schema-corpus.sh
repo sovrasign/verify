@@ -15,13 +15,16 @@
 #
 #   scripts/make-schema-corpus.sh <commit> <label>
 #
+# From schema v21 the demo draws letters of the letter set: LETTERS must name a folder with the
+# set (index.json and the letters-<hash>.bin it names, made by core/letter-set).
+#
 # Fixtures are never regenerated: they record what a past build wrote. The script refuses to
 # overwrite an existing directory. Needs git, cargo, and python (3.8+). See
 # core/signpdf-core/tests/corpus/README.md.
 set -euo pipefail
 
 if [ $# -ne 2 ]; then
-  sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 fi
 commit=$1 label=$2
@@ -53,6 +56,12 @@ if [ -e "$out" ]; then
   exit 1
 fi
 
+letters=()
+if [ "$version" -ge 21 ]; then
+  [ -f "${LETTERS:-}/index.json" ] || { echo "LETTERS must name the folder with the letter set" >&2; exit 2; }
+  letters=(--letters "$LETTERS")
+fi
+
 echo "Building signpdf-cli at $sha (schema v$version)..."
 # CARGO_TARGET_DIR may point at a short path (Windows limits paths to 260 characters) and can be
 # shared between runs.
@@ -63,7 +72,7 @@ cli="$target/release/signpdf"
 toolchain=$(cd "$work/src/core" && rustc --version)
 
 demo="$work/demo"
-"$cli" demo --out-dir "$demo" >"$work/demo.log"
+"$cli" demo --out-dir "$demo" ${letters[@]+"${letters[@]}"} >"$work/demo.log"
 "$cli" sign --input "$demo/prepared.pdf" --email alice@example.com --decline \
   --reason "Corpus fixture: the first signer declines" --out "$demo/declined.pdf" >"$work/decline.log"
 

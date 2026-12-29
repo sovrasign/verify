@@ -42,6 +42,8 @@ extern "C" {
                                             * signed and the document was not judged */
 #define SIGNPDF_ERR_TOO_LARGE 17 /* the document, or an envelope's documents together, are over
                                   * 50 MB: nothing was combined or prepared */
+#define SIGNPDF_ERR_LETTERS_NEEDED 18 /* signing needs letter drawings the request lacks: nothing
+                                       * was signed; say so, or sign with letter_forms "plain" */
 
 /* An owned byte buffer handed across the boundary. Free with signpdf_buffer_free. */
 typedef struct SignPdfBuffer {

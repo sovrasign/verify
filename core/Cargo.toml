@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["signpdf-core", "signpdf-cli", "signpdf-ffi", "signpdf-auth", "signpdf-wasm"]
+members = ["signpdf-core", "signpdf-cli", "signpdf-ffi", "signpdf-auth", "signpdf-wasm", "letter-set"]
 exclude = ["fuzz"]
 
 [workspace.package]

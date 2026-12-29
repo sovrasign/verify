@@ -162,6 +162,7 @@ fn two_signer_request(pdf: &[u8]) -> (KeyPair, PrepareRequest) {
         opening: None,
         test: false,
         empty_optional_dates: false,
+        unicode_text: false,
         title: "Real-world NDA".to_string(),
         signers: vec![
             SignerSpec {

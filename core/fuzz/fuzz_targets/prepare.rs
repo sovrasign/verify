@@ -57,6 +57,8 @@ fuzz_target!(|data: &[u8]| {
         opening: None,
         test: false,
         empty_optional_dates: true,
+        // Its own bit, so that both the older versions and version 21 are reached.
+        unicode_text: data.len() % 2 == 1,
     };
     let _ = prepare(data, &req, &key);
 });

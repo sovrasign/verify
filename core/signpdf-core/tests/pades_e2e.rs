@@ -164,6 +164,7 @@ fn captioned_appearance(name: &str) -> SignAppearance {
             approval: false,
             issuer: "google".into(),
             look: Default::default(),
+            letters: None,
         }),
         ink: None,
         organization: None,

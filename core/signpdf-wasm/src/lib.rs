@@ -16,8 +16,8 @@
 use std::cell::RefCell;
 
 use signpdf_core::{
-    completion_certificate, completion_certificate_for_form, completion_certificate_named, verify,
-    verify_at, PublishedJwks, SignPdfError, TrustStore,
+    completion_certificate, completion_certificate_for_form, completion_certificate_named,
+    completion_certificate_with, verify, verify_at, PublishedJwks, SignPdfError, TrustStore,
 };
 
 #[cfg(feature = "signing")]
@@ -57,6 +57,8 @@ fn set_result(bytes: Vec<u8>) {
 /// An engine error as its category code and message.
 #[cfg_attr(not(feature = "signing"), allow(dead_code))]
 fn engine_err(e: SignPdfError) -> (i32, String) {
+    #[cfg(feature = "signing")]
+    signing::note_needed(&e);
     let code = match &e {
         SignPdfError::Workflow(_) | SignPdfError::Payment(_) => ERR_WORKFLOW,
         SignPdfError::Verification(_) => ERR_VERIFICATION,
@@ -68,8 +70,11 @@ fn engine_err(e: SignPdfError) -> (i32, String) {
         SignPdfError::Timestamp(_) => ERR_TIMESTAMP,
         SignPdfError::Crypto(_) | SignPdfError::Keystore(_) => ERR_CRYPTO,
         // The page must reload: the document was made by a newer engine (PR #22).
-        SignPdfError::UnsupportedSchemaVersion { .. } => ERR_UNSUPPORTED_VERSION,
+        SignPdfError::UnsupportedSchemaVersion { .. } | SignPdfError::NewerWord(_) => {
+            ERR_UNSUPPORTED_VERSION
+        }
         SignPdfError::TooLarge(_) => ERR_TOO_LARGE,
+        SignPdfError::LettersNeeded(_) => ERR_LETTERS_NEEDED,
         SignPdfError::Io(_) => ERR_ENGINE,
     };
     (code, e.to_string())
@@ -115,11 +120,22 @@ pub const ERR_UNSUPPORTED_VERSION: i32 = 16;
 /// Nothing was combined or prepared. Same code as the FFI's `SIGNPDF_ERR_TOO_LARGE`.
 pub const ERR_TOO_LARGE: i32 = 17;
 
+/// Signing draws letters outside the standard font (envelope schema version 21) and the request
+/// brings no drawing for some of them. Nothing was signed. The page asks which
+/// (`signpdf_letters_needed`), fetches them, adds them to the request's `letters` and signs
+/// again; when it cannot, it signs with `letter_forms` `plain`, which draws `?` in their place. The
+/// message says no more than that: the groups tell some of the letters typed, and messages end up
+/// in logs. Same code as the FFI's `SIGNPDF_ERR_LETTERS_NEEDED`.
+pub const ERR_LETTERS_NEEDED: i32 = 18;
+
 /// A verification error: [`ERR_UNSUPPORTED_VERSION`] for a document from a newer build, otherwise
 /// [`ERR_ENGINE`].
 fn verify_err(e: signpdf_core::SignPdfError) -> (i32, String) {
+    use signpdf_core::SignPdfError;
     let code = match &e {
-        signpdf_core::SignPdfError::UnsupportedSchemaVersion { .. } => ERR_UNSUPPORTED_VERSION,
+        SignPdfError::UnsupportedSchemaVersion { .. } | SignPdfError::NewerWord(_) => {
+            ERR_UNSUPPORTED_VERSION
+        }
         _ => ERR_ENGINE,
     };
     (code, e.to_string())
@@ -319,6 +335,72 @@ pub unsafe extern "C" fn signpdf_certificate_for_form(
     })())
 }
 
+/// The certificate of completion in every script the letter set has, for a page that can fetch
+/// drawings: those of the text the signers typed are in a document of schema version 21, and the
+/// others (names, titles, older documents) the page brings.
+///
+/// `options` is JSON, each member optional: `product` and `form_page` as in
+/// [`signpdf_certificate_named`] and [`signpdf_certificate_for_form`], `letter_forms` as in
+/// [`signpdf_value_fit`] (the form of Han characters where the document does not say), and
+/// `letters`, group files in base64. Result: the length of a JSON array as 4 bytes (big-endian),
+/// the array, then the PDF. The array names the groups that would draw the letters shown as `?`,
+/// as [`signpdf_letters_for`] writes them: the page adds them to `letters` and calls again.
+///
+/// # Safety
+/// Pointer/length pairs must describe readable memory.
+#[no_mangle]
+pub unsafe extern "C" fn signpdf_certificate_with(
+    pdf_ptr: *const u8,
+    pdf_len: usize,
+    trust_ptr: *const u8,
+    trust_len: usize,
+    options_ptr: *const u8,
+    options_len: usize,
+) -> i32 {
+    let pdf = bytes(pdf_ptr, pdf_len);
+    let trust = bytes(trust_ptr, trust_len);
+    let options = bytes(options_ptr, options_len);
+    finish(certificate_with(pdf, trust, options))
+}
+
+/// The work of [`signpdf_certificate_with`].
+fn certificate_with(pdf: &[u8], trust: &[u8], options: &[u8]) -> Result<Vec<u8>, (i32, String)> {
+    let refused = |why: &str| (ERR_DECODE, format!("invalid certificate options: {why}"));
+    let trust = trust_from(trust)?;
+    let options: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(options).map_err(|e| refused(&e.to_string()))?;
+    let text = |name: &str| match options.get(name) {
+        None => Ok(None),
+        Some(v) => v.as_str().map(Some).ok_or_else(|| refused(name)),
+    };
+    let files = match options.get("letters") {
+        None => Vec::new(),
+        Some(files) => files
+            .as_array()
+            .and_then(|files| files.iter().map(|f| f.as_str()).collect::<Option<Vec<_>>>())
+            .ok_or_else(|| refused("letters"))?,
+    };
+    let certificate = completion_certificate_with(
+        pdf,
+        &trust,
+        &signpdf_core::CertificateOptions {
+            product: text("product")?,
+            form_page: text("form_page")?,
+            letters: signpdf_core::letters::LetterBook::from_files(&files).map_err(verify_err)?,
+            letter_forms: match text("letter_forms")? {
+                Some(forms) => letter_forms(forms.as_bytes())?,
+                None => Default::default(),
+            },
+        },
+    )
+    .map_err(verify_err)?;
+    let missing = group_names(&certificate.missing)?;
+    let mut out = (missing.len() as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(&missing);
+    out.extend_from_slice(&certificate.pdf);
+    Ok(out)
+}
+
 /// Check a signer's entry against a field's sealed rules, with the rules the engine applies at
 /// signing and the verifier applies afterwards (envelope schema version 8), so a page gives
 /// instant feedback that matches them.
@@ -386,6 +468,104 @@ fn check_value(field: &[u8], value: &[u8]) -> Result<Vec<u8>, (i32, String)> {
         }
     };
     Ok(result.to_string().into_bytes())
+}
+
+/// Whether a field shows a value whole on the page, and how much of it fits
+/// (`signpdf_core::value_fit`): for an editor or a page to say so before the document is sent or
+/// signed.
+///
+/// `field` is the envelope field's JSON (its rectangle and rules count), `value` the entry or the
+/// stored value, UTF-8. Result (status `0`), JSON: `{"whole": false, "characters": 155, "fits":
+/// 120}`, counting the characters of the text as it is drawn. Status [`ERR_DECODE`] for JSON or
+/// UTF-8 that cannot be read.
+///
+/// `forms` is how the signer's revision draws text in an envelope of schema version 21 (`sc`,
+/// `tc`, `jp`, `kr` or `plain`, the sign request's `letter_forms`); empty for an older envelope,
+/// also when the page leaves the two arguments out.
+///
+/// # Safety
+/// Pointer/length pairs must describe readable memory.
+#[no_mangle]
+pub unsafe extern "C" fn signpdf_value_fit(
+    field_ptr: *const u8,
+    field_len: usize,
+    value_ptr: *const u8,
+    value_len: usize,
+    forms_ptr: *const u8,
+    forms_len: usize,
+) -> i32 {
+    let field = bytes(field_ptr, field_len);
+    let value = bytes(value_ptr, value_len);
+    let forms = bytes(forms_ptr, forms_len);
+    finish(value_fit(field, value, forms))
+}
+
+/// The work of [`signpdf_value_fit`].
+fn value_fit(field: &[u8], value: &[u8], forms: &[u8]) -> Result<Vec<u8>, (i32, String)> {
+    let field: signpdf_core::Field =
+        serde_json::from_slice(field).map_err(|e| (ERR_DECODE, format!("invalid field: {e}")))?;
+    let value = std::str::from_utf8(value)
+        .map_err(|_| (ERR_DECODE, "the value is not UTF-8".to_string()))?;
+    let forms = if forms.is_empty() {
+        None
+    } else {
+        Some(letter_forms(forms)?)
+    };
+    serde_json::to_vec(&signpdf_core::value_fit_with(&field, value, forms))
+        .map_err(|e| (ERR_WORKFLOW, e.to_string()))
+}
+
+/// The value of a sign request's `letter_forms`, as plain text.
+fn letter_forms(forms: &[u8]) -> Result<signpdf_core::letters::LetterForms, (i32, String)> {
+    let name = std::str::from_utf8(forms).unwrap_or_default();
+    serde_json::from_value(name.into()).map_err(|_| {
+        let takes = "the letter forms are sc, tc, jp, kr or plain";
+        (ERR_DECODE, takes.to_string())
+    })
+}
+
+/// Which groups of the letter set drawing some texts needs (envelope schema version 21): for a
+/// page to fetch them before the signer confirms. After a refusal, `signpdf_letters_needed` names
+/// any still missing ([`ERR_LETTERS_NEEDED`]).
+///
+/// `texts` is a JSON array of strings, `forms` as in [`signpdf_value_fit`]: empty, or `plain`, needs
+/// none. Result (status `0`): the groups in a JSON array of strings, each the part of the served
+/// file and the group's number in hexadecimal (`common:14`, `sc:4e2`). They tell some of the letters
+/// of the texts: a page keeps them out of its logs and addresses.
+///
+/// # Safety
+/// Pointer/length pairs must describe readable memory.
+#[no_mangle]
+pub unsafe extern "C" fn signpdf_letters_for(
+    texts_ptr: *const u8,
+    texts_len: usize,
+    forms_ptr: *const u8,
+    forms_len: usize,
+) -> i32 {
+    let texts = bytes(texts_ptr, texts_len);
+    let forms = bytes(forms_ptr, forms_len);
+    finish(letters_for(texts, forms))
+}
+
+/// The work of [`signpdf_letters_for`].
+fn letters_for(texts: &[u8], forms: &[u8]) -> Result<Vec<u8>, (i32, String)> {
+    // What is wrong is not quoted: it can be the text.
+    let texts: Vec<String> = serde_json::from_slice(texts).map_err(|_| {
+        let takes = "the texts are not a JSON array of strings";
+        (ERR_DECODE, takes.to_string())
+    })?;
+    if forms.is_empty() {
+        return group_names(&[]);
+    }
+    let needed =
+        signpdf_core::letters::groups_for(texts.iter().map(String::as_str), letter_forms(forms)?);
+    group_names(&needed)
+}
+
+/// The addresses of groups of letters, as a JSON array of strings.
+fn group_names(groups: &[signpdf_core::letters::GroupAddress]) -> Result<Vec<u8>, (i32, String)> {
+    let names: Vec<String> = groups.iter().map(|g| g.to_string()).collect();
+    serde_json::to_vec(&names).map_err(|e| (ERR_WORKFLOW, e.to_string()))
 }
 
 /// Compute formula fields for a page's live display, with the rules the engine applies at signing

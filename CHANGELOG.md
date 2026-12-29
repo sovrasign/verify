@@ -14,6 +14,41 @@ While a version is being prepared its heading says `unreleased`; tagging it give
 
 ## [0.3.0] - unreleased
 
+- A record that a newer service signed with a word this engine does not know (the exchange record's
+  `via`) is answered as made by a newer version (`unsupported_version`, `SignPdfError::NewerWord`),
+  no longer as not valid; without the service's signature it stays not valid. A new accepted word
+  raises the schema version from now on (`spec/envelope-format.md` §13.1; `opening::VIAS`, held by a
+  test).
+- Signed text in every script the letter set has (envelope schema 21, Run 81): Latin, Greek,
+  Cyrillic, Chinese, Japanese and Korean, where the page showed `?`. The engine pins one drawing per
+  letter by hash; a host fetches the few a text needs, and the signer's revision embeds them as small
+  fonts, each letter with its proof. The verifier rebuilds the revision with the proven letters alone
+  and compares it byte for byte. The signature record's new member `letters` says which form Han
+  characters take, or `plain` when the host had no drawings. `prepare` writes schema 21 only when the
+  host sets `PrepareRequest.unicode_text` (off by default); every other document is written as
+  before, byte for byte. Signing without a drawing it needs is refused
+  (`letters_needed`, code 18 on the FFI and WebAssembly interfaces; `SignRequest.letters`,
+  `SignRequest.letter_forms`; `signpdf_letters_for`, `letters::groups_for`); the message names no
+  drawing, because that would tell some of the letters typed, and `signpdf_letters_needed` does. In a document of this
+  version, text a signer types that the page would not show whole is refused, and says how much fits;
+  a value the sender filled in is checked when the document is prepared. An email address is never
+  refused: a new warning says when the signature box cuts it (`identity_not_shown_whole`, from
+  schema 11). The certificate of completion draws the same letters, asks a host for those the document lacks
+  (`completion_certificate_with`, `signpdf_certificate_with`), and says when it shows `?`.
+  `signpdf_value_fit` takes the letter forms as a third argument. `signpdf sign` and `signpdf
+  certificate` read the set from a folder (`--letters`); `core/letter-set` makes it from the fonts, as one
+  file named after its hash. `scripts/wasm-size.mjs` holds the two WebAssembly modules to a size.
+  Not covered: Arabic, Hebrew, emoji, and accents with no composed letter
+  (`spec/envelope-format.md` §4.13; `docs/SECURITY_MODEL.md` §7). Verifies schema versions 3 to 21.
+- A value the page does not show whole is a warning (`value_not_shown_whole`). A one-line text is cut
+  at 120 characters, and type stops shrinking at 4 pt, from where the field's edge hides the end; the
+  signed record always held the whole value, but nothing said that the page did not. The verdict and
+  the bytes of every document stay as they were. `value_fit` (`signpdf_value_fit` in WebAssembly)
+  tells a host whether a field shows a value whole and how much of it fits. The caption beside a
+  checkbox or radio option counts too, in the warning and in `value_fit`.
+- A letter the page shows as `?` is a warning too (`letters_not_shown`), in every schema version, for
+  field texts, captions and the address in a signature box. The certificate of completion says when
+  it shows `?` itself. The verdict and the bytes of every document stay as they were.
 - Only a "date signed" field fills itself (Run 80). The engine wrote the day of signing into every
   date the signer left empty, a date of birth too. Now a required date left empty refuses the
   signature (`date_empty`), in every schema version, and a date that is not required may stay empty

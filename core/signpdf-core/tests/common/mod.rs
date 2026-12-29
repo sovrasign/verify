@@ -161,6 +161,7 @@ pub fn prepare_request(
         opening: None,
         test: false,
         empty_optional_dates: false,
+        unicode_text: false,
         title: "Mutual NDA".to_string(),
         signers,
         fields,

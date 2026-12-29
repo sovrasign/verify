@@ -15,6 +15,7 @@ signpdf-core = { path = "../signpdf-core", features = ["test-issuer", "typed"] }
 signpdf-auth = { path = "../signpdf-auth" }
 serde = { workspace = true }
 serde_json.workspace = true
+miniz_oxide.workspace = true
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 # HTTP-only client for the RFC 3161 TSA POST. RFC 3161 tokens are themselves signed, so TSAs

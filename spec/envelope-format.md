@@ -1,9 +1,9 @@
 # SignPDF envelope format
 
 **Status:** experimental until the first hosted release (§13.1); open items in §14.
-**Envelope schema version:** 20 (the newest this specification describes).
+**Envelope schema version:** 21 (the newest this specification describes).
 **Oldest supported version:** 3.
-**Specification revision:** 20.0 (2026-12-25).
+**Specification revision:** 21.0 (2026-12-26).
 **Licence:** this text is licensed under CC BY 4.0 (`LICENSES/CC-BY-4.0.txt`); the test vectors
 it refers to are CC0 (`LICENSES/CC0-1.0.txt`).
 **Copyright:** 2026 Sovrasign LLC and contributors.
@@ -163,8 +163,10 @@ timestamp; their record's `signed_prefix_len` then includes it.
 
 ## 4. The envelope
 
-### 4.1 Members (schema version 20)
+### 4.1 Members (schema version 21)
 
+Version 21 has the members of version 20, with the signature records' `letters`; it draws text in the
+scripts of the letter set (§4.13).
 Version 20 has the members of version 19; it changes only when a `date` field may be empty (§4.4).
 Version 19 has the members of version 18, with the slots' `action`, the status and record kind
 `approved`, and the slot policy's `allowed_emails` (§4.12, §5.3). Version 18 has the members of version 17, with payment fields (§4.11) and the payment
@@ -644,6 +646,62 @@ says so when at least one of the slots is a group's (warning `same_person_two_sl
 by one person when their verified emails are equal (§5.3) or their `idp_issuer` and `idp_subject` are.
 A refusal completes nothing, so a `declined` record is not counted.
 
+### 4.13 Letters outside the standard font (version 21 and later)
+
+Before version 21 every text the engine draws uses the standard font, Helvetica with
+WinAnsiEncoding, and a character that encoding lacks is drawn as `?`. From version 21 the texts of
+a signer's revision (field values, their captions and the signature box) can also use the **letter
+set** `signpdf-letters-v1`: one drawing per letter, made once from named fonts and pinned by hash in
+the engine. Everything else (the document-ID stamp, the test stamp, initials) keeps the standard
+font. The set has Latin, Greek, Cyrillic, Han, kana and Hangul; it has no Arabic, Hebrew or emoji.
+
+**The record says how.** `letters` (§6.1) is REQUIRED in a record that signs or approves, and
+absent in a decline and before version 21. `sc`, `tc`, `jp` and `kr` draw with the set, and name the
+form Han characters take (simplified Chinese, traditional Chinese, Japanese, Korean). `plain` draws
+with the standard font alone, as before version 21: a writer uses it when it cannot load the
+drawings.
+
+**One face for a whole text.** A text is first composed (Unicode NFC); the envelope keeps it as it
+was typed. It is drawn with Helvetica when `letters` is `plain`, or when the set has none of the
+characters Helvetica lacks. Otherwise the whole text is drawn from the set, in the Japanese form
+when it holds kana, else in the Korean form when it holds Hangul, else in the form of `letters`. A
+character the face lacks is drawn as `?`.
+
+Kana are U+3041 to U+30FA, U+30FC to U+30FF, U+31F0 to U+31FF and U+FF66 to U+FF9F; the middle dots
+U+30FB and U+FF65 are not, because Chinese writes them too. Hangul are U+1100 to U+11FF, U+3131 to
+U+318E, U+A960 to U+A97F, U+AC00 to U+D7A3, U+D7B0 to U+D7FF and U+FFA1 to U+FFDC.
+
+**A drawing** is a PDF glyph procedure of at most 16 384 bytes. It serves one code point and one or
+more regions, given as bits (1 `sc`, 2 `tc`, 4 `jp`, 8 `kr`). Drawings are grouped by code point
+without its last four bits. Its leaf is SHA-256 of: the byte 0; the length of the set's name (4
+bytes) and the name; the code point (4); the regions, its place in the group and the number of the
+group's entries (1 each); the length of the procedure (4) and the procedure. Numbers are
+big-endian. The leaves of a group form a tree as in RFC 9162 §2.1.1 (a node is SHA-256 of the byte 1
+and its two children), and so do the roots of consecutive groups; the reference `letters/table.rs`
+lists the roots of those second trees, and each letter's advance width.
+
+**In the document**, the revision embeds the letters it draws and no others, as Type 3 fonts of at
+most 255 codes named `/L0`, `/L1`... in the appearances that use them. Codes are given from 1 in the
+order the revision first draws each letter. Each drawing is a stream whose `/SPDF_Letter` is its
+**proof**: the code point, the regions, the place, the number of entries, and the hashes from the
+leaf to the pinned root. A revision holds at most 2000 letters and 8 MiB of drawings. A verifier
+takes from the revision only the drawings whose proof leads to the pinned root, draws the revision
+again with them, and compares (§7.3): a drawing that is missing, changed, exchanged or added makes
+the revision differ (`increment_not_allowed`).
+
+**Text that does not fit.** A signer's own `text` without a `value_format`, or `multiline`, that its
+field would not show whole is refused at signing, and is not valid in a signed revision, unless the
+record's `letters` is `plain` (for `text`) or the value is the preparer's `prefill`. A writer MUST
+check that a `prefill` shows whole when it prepares the document, drawn from the set and with the
+standard font alone: the signer cannot shorten it, whatever their device loads. The verified email address is never
+refused: when the signature box cuts it, the verifier says so (`identity_not_shown_whole`), as it
+does for a field in any version (`value_not_shown_whole`) and for a `?` in place of a letter
+(`letters_not_shown`). None of the three changes the verdict.
+
+**Optional dates.** Version 21 keeps the rule of version 20: a `date` field that is neither
+`required` nor a `signing_date` field may stay empty (§4.4). A writer whose host wants the signer to
+choose such a date MUST seal the field as `required`, because the version no longer asks for it.
+
 ## 5. Identity binding
 
 ### 5.1 Keys and fingerprints
@@ -900,6 +958,7 @@ Each signer revision appends one record:
 | `drawing` | from version 6, OPTIONAL: `{"kind": "drawn", "strokes": …}` or `{"kind": "typed", "paths": …}`, what the box shows beside the caption (§7.3) |
 | `binding` | from version 14, OPTIONAL: how the token is bound to the revision (§5.4); absent means `document` |
 | `initials` | from version 12: the initials the signer chose (`signer-v1`, §4.6), present exactly when the revision signs and the signer has a further `initials` field; absent before version 12 |
+| `letters` | from version 21, in a record that signs or approves: `sc`, `tc`, `jp`, `kr` or `plain`, how the revision draws text (§4.13) |
 | `attestations` | from version 17, OPTIONAL: array of compact JWS strings, the phone attestations of §5.5 and, from version 18, the payment attestations of §5.6; omitted when empty |
 
 The record payload, signed by the ephemeral key, is the UTF-8 string:
@@ -985,7 +1044,8 @@ gain one field (the signer's signature widget, on a page), and pages may only ga
 The added annotations MUST be exactly the signer's signature widget and read-only texts drawing
 their field values (every field of the signer that shows something has exactly one, and a
 field that shows nothing has none), carrying only the entries the reference writer writes (no action, no
-transform, no filter, no font but the standard one). Content streams, resources, the page tree,
+transform, no filter, no font but the standard one and, from version 21, the revision's own letter
+fonts of §4.13). Content streams, resources, the page tree,
 and existing annotations or signatures MUST NOT change (`forbidden_change`). The verifier
 redraws each annotation from the envelope and the *verified* identity (email, key code, signing
 time, provider) and compares byte for byte. In the signature box's drawing area only the ink
@@ -1246,6 +1306,10 @@ or to what a revision may contain is a new version. Versions up to and including
 **experimental** until the first hosted release fixes its version as the first stable one; an
 experimental version may change in place and its corpus fixtures are then replaced.
 
+A word is a shape too: a new value of any member with a fixed list of values, in the envelope or in
+a part another service signs (such as the exchange record's `via`, §5.4), is a new version. A reader
+that knows the version but not the word would otherwise call a good document not valid.
+
 | Version | Adds |
 | --- | --- |
 | 3 | the first supported version: `min_assurance`, `policy.signature_timestamps`, field date terms, `utc_offset`, consent records, `service_link` |
@@ -1266,6 +1330,7 @@ experimental version may change in place and its corpus fixtures are then replac
 | 18 | payments: `payment` fields (§4.11) and payment attestations in the records' `attestations` (§5.6); written only when an envelope has a payment field |
 | 19 | approvals and groups: the slot's `action`, the kind and status `approved`, and the slot policy's `allowed_emails` (§4.12, §5.3); written only when a slot has one of them |
 | 20 | no new member: a `date` field that is neither `required` nor `signing_date` may stay empty (§4.4); written only when an envelope has such a field |
+| 21 | the records' `letters`: a signer's text is drawn in every script of the pinned letter set, and typed text that would not show whole is refused (§4.13); written only when the host asks for it |
 
 ### 13.2 Unknown versions
 
@@ -1273,6 +1338,10 @@ A reader MUST read `schema_version` before anything else. For a version newer th
 supports it MUST refuse the document as unsupported (the reference engine's error
 `unsupported_version`, code 16 on its FFI and WebAssembly interfaces), MUST NOT report it invalid, and MUST NOT sign, decline or
 re-prepare it. A version older than the oldest supported one is refused likewise.
+
+An exchange record whose `via` the reader does not know, sound in everything else and covered by a
+manifest that the attestor of the prepared terms signed, is refused the same way. Without that
+signature the record is malformed (`opening_malformed`).
 
 ### 13.3 This specification
 
@@ -1391,7 +1460,7 @@ every code there is listed here.
 | `test_stamp_mismatch` | A page has no test stamp, or one that is not the one the engine draws. |
 | `slot_action_mismatch` | Someone approved instead of signing, or signed instead of approving. |
 
-### Warnings (16 codes)
+### Warnings (19 codes)
 
 | Code | English fallback |
 | --- | --- |
@@ -1410,9 +1479,12 @@ every code there is listed here.
 | `payment_not_confirmed` | A payment was recorded at signing, but not checked with the payment processor. |
 | `payment_test` | A payment in this document is a test: no money moved. |
 | `phone_attestation_invalid` | A signer's phone confirmation cannot be checked, so it does not count. |
+| `value_not_shown_whole` | The page does not show the full value of a field, or the full text beside a checkbox or option. The signed record holds the full text. |
+| `identity_not_shown_whole` | A signature box does not show the signer's full email address. The signed record holds the full address. |
+| `letters_not_shown` | The page shows '?' in place of some characters. The signed record holds the full text. |
 | `same_person_two_slots` | The same person completed two signing or approval steps for this document. At least one was on behalf of a group. |
 
-### Engine errors (10 codes)
+### Engine errors (11 codes)
 
 | Code | English fallback |
 | --- | --- |
@@ -1425,6 +1497,7 @@ every code there is listed here.
 | `keystore` | The key store could not be used. |
 | `too_large` | The documents are larger than an envelope may be (50 MB). |
 | `unsupported_version` | This document was made by a newer version: update the app or reload the page. |
+| `letters_needed` | The shapes of some characters must be loaded before signing. |
 | `io` | A file could not be read or written. |
 
 ### Refused field values (18 codes)

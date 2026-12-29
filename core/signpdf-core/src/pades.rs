@@ -41,6 +41,8 @@ use sha2::{Digest, Sha256};
 
 use crate::digest::{absorb, DocumentDigests};
 use crate::ink::{drawing_ops, is_filled_paths, is_ink, SignatureDrawing};
+use crate::letters::typeset::{self, Face, LetterBook, Typesetter};
+use crate::letters::Region;
 // The hand-drawn signature's types and limits, which `pades` has always exported.
 pub use crate::ink::{validate_ink, InkStrokes, MAX_INK_POINTS, MAX_INK_STROKES};
 use spki::AlgorithmIdentifierOwned;
@@ -99,6 +101,16 @@ pub struct FieldText {
     pub mark: FieldMark,
     /// Wrap the text over several lines (it may contain line breaks) instead of drawing one line.
     pub multiline: bool,
+    /// From envelope schema version 21: the text is composed (NFC), and one that the standard font
+    /// lacks letters of is drawn from the letter set ([`crate::letters`]), its Han characters in
+    /// this region's form. `None`: the standard font alone, with `?` for a letter it lacks.
+    pub letters: Option<Region>,
+}
+
+impl FieldText {
+    fn face(&self) -> Face {
+        Face::of(&self.text, self.letters)
+    }
 }
 
 /// The box or circle drawn before a checkbox or radio caption, and whether it is selected.
@@ -125,6 +137,13 @@ pub fn field_contents(text: &str, mark: FieldMark, multiline: bool) -> String {
     contents_with(text, mark, multiline, drawable)
 }
 
+/// The `/Contents` the engine writes for `ft`: [`field_contents`], with the letters that the text
+/// is drawn with.
+pub fn field_text_contents(ft: &FieldText) -> String {
+    let face = ft.face();
+    contents_with(&ft.text, ft.mark, ft.multiline, |c| face.drawable(c))
+}
+
 /// [`field_contents`] as it was written before the engine drew the whole WinAnsi range, when
 /// every character outside printable ASCII became `?`. The verifier accepts this rendition too,
 /// so that documents signed by those versions still verify.
@@ -139,7 +158,12 @@ pub fn legacy_field_contents(text: &str, mark: FieldMark, multiline: bool) -> St
 }
 
 /// The annotation text of a field, each character of it passed through `draw`.
-fn contents_with(text: &str, mark: FieldMark, multiline: bool, draw: fn(char) -> char) -> String {
+fn contents_with(
+    text: &str,
+    mark: FieldMark,
+    multiline: bool,
+    draw: impl Fn(char) -> char,
+) -> String {
     let full = match mark {
         FieldMark::None | FieldMark::Lines => text.to_string(),
         FieldMark::Checkbox { checked } => format!("[{}] {text}", if checked { 'X' } else { ' ' }),
@@ -148,9 +172,13 @@ fn contents_with(text: &str, mark: FieldMark, multiline: bool, draw: fn(char) ->
     if multiline || mark == FieldMark::Lines {
         multiline_with(&full, draw)
     } else {
-        full.chars().take(120).map(draw).collect()
+        full.chars().take(MAX_LINE_CHARS).map(draw).collect()
     }
 }
+
+/// Longest text drawn on one line, in characters: the rest is not drawn (envelope schema versions
+/// up to 20). [`text_fit`] tells whether a value is cut.
+pub const MAX_LINE_CHARS: usize = 120;
 
 /// Longest text a multi-line field holds, in characters.
 pub const MAX_MULTILINE_CHARS: usize = 2000;
@@ -162,7 +190,7 @@ pub fn multiline_text(s: &str) -> String {
     multiline_with(s, drawable)
 }
 
-fn multiline_with(s: &str, draw: fn(char) -> char) -> String {
+fn multiline_with(s: &str, draw: impl Fn(char) -> char) -> String {
     s.replace("\r\n", "\n")
         .chars()
         .map(|c| match c {
@@ -215,7 +243,12 @@ pub(crate) fn drawable(c: char) -> char {
 
 /// `s` as it is drawn on one line: cut to `max` characters, each as [`drawable`] gives it.
 fn drawable_caption(s: &str, max: usize) -> String {
-    s.chars().take(max).map(drawable).collect()
+    caption_in(Face::Helvetica, s, max)
+}
+
+/// [`drawable_caption`] with the letters of `face`.
+fn caption_in(face: Face, s: &str, max: usize) -> String {
+    s.chars().take(max).map(|c| face.drawable(c)).collect()
 }
 
 /// Helvetica advance widths, in 1/1000 em, by WinAnsiEncoding code from `0x20` to `0xFF`, one
@@ -241,20 +274,26 @@ const HELVETICA_WIDTHS: [u16; 224] = [
 
 /// Width of `s` set in Helvetica at `size` points.
 fn text_width(s: &str, size: f32) -> f32 {
-    let units: u32 = s
-        .chars()
-        .map(|c| match winansi_code(c) {
-            Some(code) => HELVETICA_WIDTHS[code as usize - 0x20] as u32,
-            // Drawn as `?`.
-            None => 556,
-        })
-        .sum();
-    units as f32 * size / 1000.0
+    Face::Helvetica.width(s, size)
+}
+
+/// The advance width of `c` in Helvetica, in 1/1000 em.
+pub(crate) fn helvetica_width(c: char) -> u32 {
+    match winansi_code(c) {
+        Some(code) => HELVETICA_WIDTHS[code as usize - 0x20] as u32,
+        // Drawn as `?`.
+        None => 556,
+    }
 }
 
 /// The largest size, at most `size`, at which `s` is no wider than `width` (never below 4 pt).
 pub(crate) fn fit_size(s: &str, size: f32, width: f32) -> f32 {
-    let natural = text_width(s, size);
+    fit_size_in(Face::Helvetica, s, size, width)
+}
+
+/// [`fit_size`] with the letters of `face`.
+fn fit_size_in(face: Face, s: &str, size: f32, width: f32) -> f32 {
+    let natural = face.width(s, size);
     if natural <= width || natural <= 0.0 {
         size
     } else {
@@ -263,8 +302,12 @@ pub(crate) fn fit_size(s: &str, size: f32, width: f32) -> f32 {
 }
 
 /// Break `text` into lines no wider than `width` at `size` points: at its own line breaks, then
-/// between words, and inside a word only when the word alone is too wide.
-fn wrap_lines(text: &str, size: f32, width: f32) -> Vec<String> {
+/// between words, and inside a word only when the word alone is too wide. Text of the letter set
+/// also breaks between Han characters and kana ([`typeset::may_break`]).
+fn wrap_lines(face: Face, text: &str, size: f32, width: f32) -> Vec<String> {
+    if face != Face::Helvetica {
+        return wrap_letters(face, text, size, width);
+    }
     let mut lines = Vec::new();
     for paragraph in text.split('\n') {
         let mut line = String::new();
@@ -297,6 +340,44 @@ fn wrap_lines(text: &str, size: f32, width: f32) -> Vec<String> {
     lines
 }
 
+/// [`wrap_lines`] for a text drawn from the letter set. Spaces where a line breaks are left out,
+/// others kept.
+fn wrap_letters(face: Face, text: &str, size: f32, width: f32) -> Vec<String> {
+    // In whole units of the font, so that a width is a sum however the text is cut.
+    let units = |c: char| face.width(c.encode_utf8(&mut [0; 4]), 1000.0);
+    let room = width * 1000.0 / size;
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let chars: Vec<char> = paragraph.chars().collect();
+        let (mut start, mut at, mut used) = (0, 0, 0.0_f32);
+        // The last place this line may break: where it ends, and where the next one starts.
+        let mut last: Option<(usize, usize)> = None;
+        while at < chars.len() {
+            let c = chars[at];
+            if at > start && c != ' ' {
+                let before = chars[at - 1];
+                if before == ' ' {
+                    let end = (start..at).rev().find(|i| chars[*i] != ' ');
+                    last = end.map(|e| (e + 1, at)).or(last);
+                } else if typeset::may_break(before, c) {
+                    last = Some((at, at));
+                }
+            }
+            if at > start && c != ' ' && used + units(c) > room {
+                let (end, next) = last.take().unwrap_or((at, at));
+                lines.push(chars[start..end].iter().collect());
+                (start, at, used) = (next, next, 0.0);
+                continue;
+            }
+            used += units(c);
+            at += 1;
+        }
+        let end = (start..chars.len()).rev().find(|i| chars[*i] != ' ');
+        lines.push(chars[start..end.map_or(start, |e| e + 1)].iter().collect());
+    }
+    lines
+}
+
 /// Padding between a text field's edge and its text, in points.
 const FIELD_PAD: f32 = 2.0;
 /// Line height as a multiple of the font size.
@@ -306,14 +387,19 @@ const LEADING: f32 = 1.2;
 /// steps down to 5 pt until everything fits) and the wrapped lines. `None` when the text does
 /// not fit even at the smallest size, so it is never silently cut off.
 pub fn layout_multiline(text: &str, w: f32, h: f32) -> Option<(f32, Vec<String>)> {
-    let text = multiline_text(text);
+    layout_multiline_in(Face::Helvetica, text, w, h)
+}
+
+/// [`layout_multiline`] with the letters of `face`.
+fn layout_multiline_in(face: Face, text: &str, w: f32, h: f32) -> Option<(f32, Vec<String>)> {
+    let text = multiline_with(text, |c| face.drawable(c));
     let (inner_w, inner_h) = (w - 2.0 * FIELD_PAD, h - 2.0 * FIELD_PAD);
     if inner_w <= 0.0 || inner_h <= 0.0 {
         return None;
     }
     let mut size = 10.0_f32;
     while size >= 5.0 {
-        let lines = wrap_lines(&text, size, inner_w);
+        let lines = wrap_lines(face, &text, size, inner_w);
         if lines.len() as f32 * size * LEADING <= inner_h + 0.01 {
             return Some((size, lines));
         }
@@ -339,6 +425,8 @@ pub struct SignOptions<'a> {
     pub file_labels: Vec<String>,
     /// Field values to draw as read-only annotations in the same increment.
     pub field_texts: Vec<FieldText>,
+    /// The letter set's drawings for the texts that need them.
+    pub letters: LetterBook,
     /// When set, a PAdES B-T signature timestamp is embedded.
     pub timestamper: Option<&'a dyn Timestamper>,
     /// Reserve room in `/Contents` for a signature timestamp that the host adds afterwards with
@@ -500,7 +588,15 @@ thread_local! {
     /// ([`crate::workflow::testing::sign_with_extra_objects`]). Empty except in that call.
     pub(crate) static EXTRA_OBJECTS: std::cell::RefCell<Vec<(u32, Vec<u8>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// Changes the bytes a modified signing client writes, under its own signature
+    /// ([`crate::workflow::testing::sign_edited`]). Empty except in that call.
+    pub(crate) static EDIT: std::cell::RefCell<Option<EditHook>> =
+        const { std::cell::RefCell::new(None) };
 }
+
+/// Edits the objects of a revision in place, before they are signed: the length stays.
+#[cfg(any(test, feature = "test-issuer"))]
+pub(crate) type EditHook = Box<dyn Fn(&mut [u8])>;
 
 /// Run `f` without the objects a test's modified client adds (the verifier's rebuilding of an
 /// earlier revision, inside that client's own integrity check, writes what the engine writes).
@@ -508,8 +604,10 @@ pub(crate) fn without_extra_objects<R>(f: impl FnOnce() -> R) -> R {
     #[cfg(any(test, feature = "test-issuer"))]
     {
         let saved = EXTRA_OBJECTS.with(|e| std::mem::take(&mut *e.borrow_mut()));
+        let edit = EDIT.with(|e| e.borrow_mut().take());
         let out = f();
         EXTRA_OBJECTS.with(|e| *e.borrow_mut() = saved);
+        EDIT.with(|e| *e.borrow_mut() = edit);
         out
     }
     #[cfg(not(any(test, feature = "test-issuer")))]
@@ -550,6 +648,8 @@ pub struct SignatureCaption {
     pub issuer: String,
     /// How the box is laid out ([`BoxLook`]).
     pub look: BoxLook,
+    /// From envelope schema version 21: as [`FieldText::letters`], for the name and the footer.
+    pub letters: Option<Region>,
     /// The box of an approval, which is not a signature: `Approved by <name>` over the details,
     /// and never a drawing (envelope schema version 19, [`BoxLook::Hero`] only).
     pub approval: bool,
@@ -784,6 +884,35 @@ pub fn pades_sign_increment(
     } else {
         None
     };
+    // What each appearance draws, before anything is written: it gives the letters outside the
+    // standard font their places in the fonts this increment embeds.
+    let mut typesetter = Typesetter::new(&opts.letters);
+    let signature_look = match (&app.caption, app.rect, appearance_id) {
+        (Some(caption), Some(r), Some(ap_id)) => {
+            let ink = app.ink.as_ref().filter(|ink| ink.validate().is_ok());
+            let (w, h) = (r[2] - r[0], r[3] - r[1]);
+            let content = signature_appearance(w, h, caption, ink, &mut typesetter);
+            Some((ap_id, w, h, content, typesetter.take_fonts()))
+        }
+        _ => None,
+    };
+    let field_looks: Vec<(DrawnField, Vec<usize>)> = field_ids
+        .iter()
+        .map(|(_, _, _, ft)| {
+            let drawn = field_appearance(ft, &mut typesetter);
+            (drawn, typesetter.take_fonts())
+        })
+        .collect();
+    let letter_fonts: Vec<LetterFont> = typesetter
+        .finish()?
+        .into_iter()
+        .map(|letters| LetterFont {
+            font: alloc(),
+            to_unicode: alloc(),
+            drawings: letters.iter().map(|_| alloc()).collect(),
+            letters,
+        })
+        .collect();
 
     // Reuse an existing AcroForm (multi-signature) or create one.
     let mut need_catalog_rewrite = false;
@@ -966,20 +1095,40 @@ pub fn pades_sign_increment(
     if let Some(font_id) = font_id {
         write_indirect(&mut out, &mut xref, font_id, HELV_FONT_BODY);
     }
-    if let (Some(caption), Some(ap_id), Some(font_id)) = (&app.caption, appearance_id, font_id) {
-        let w = rect[2] - rect[0];
-        let h = rect[3] - rect[1];
-        let ink = app.ink.as_ref().filter(|ink| ink.validate().is_ok());
-        write_signature_appearance(&mut out, &mut xref, ap_id, font_id, w, h, caption, ink);
+    let fonts_of = |used: &[usize]| Fonts {
+        helvetica: font_id.expect("allocated when something is drawn"),
+        letters: used.iter().map(|i| (*i, letter_fonts[*i].font)).collect(),
+    };
+    if let Some((ap_id, w, h, content, used)) = &signature_look {
+        write_form_xobject(
+            &mut out,
+            &mut xref,
+            *ap_id,
+            &fonts_of(used),
+            *w,
+            *h,
+            content,
+        );
     }
-    for (annot_id, ap_id, pid, ft) in &field_ids {
-        let font_id = font_id.expect("allocated when field texts exist");
-        write_field_text(&mut out, &mut xref, *annot_id, *ap_id, font_id, *pid, ft);
+    for ((annot_id, ap_id, pid, ft), (drawn, used)) in field_ids.iter().zip(&field_looks) {
+        let fonts = fonts_of(used);
+        write_field_annotation(
+            &mut out, &mut xref, *annot_id, *ap_id, &fonts, *pid, ft, drawn,
+        );
+    }
+    for f in &letter_fonts {
+        f.write(&mut out, &mut xref);
     }
     #[cfg(any(test, feature = "test-issuer"))]
     EXTRA_OBJECTS.with(|extra| {
         for (num, body) in extra.borrow().iter() {
             write_indirect(&mut out, &mut xref, (*num, 0), body);
+        }
+    });
+    #[cfg(any(test, feature = "test-issuer"))]
+    EDIT.with(|edit| {
+        if let Some(edit) = edit.borrow().as_ref() {
+            edit(&mut out.buf);
         }
     });
 
@@ -1495,7 +1644,7 @@ pub fn stamp_document_id_with(pdf: &[u8], design: &StampDesign) -> Result<Vec<u8
         &mut out,
         &mut xref,
         ap_id,
-        font_id,
+        &Fonts::standard(font_id),
         box_w,
         box_h,
         &stamp.content,
@@ -1606,7 +1755,7 @@ pub fn stamp_test_pages(pdf: &[u8], keep_clear: &[(u32, [f32; 4])]) -> Result<Ve
             &mut out,
             &mut xref,
             ap_id,
-            font_id,
+            &Fonts::standard(font_id),
             box_w,
             box_h,
             &stamp.content,
@@ -4279,6 +4428,11 @@ fn standard_font() -> Dictionary {
     d
 }
 
+/// The one problem [`annotation_shape`] finds in an appearance that also names fonts of the letter
+/// set. The verifier takes it only from a revision of envelope schema version 21, which it
+/// rebuilds byte for byte.
+pub(crate) const OTHER_FONTS: &str = "an appearance stream uses other fonts than the standard one";
+
 /// Read an added annotation's appearance stream and list every way the annotation is built
 /// differently from what SignPDF writes (see [`AddedAnnotation::shape_problems`]).
 fn annotation_shape(doc: &Document, ad: &Dictionary) -> (Option<AddedAppearance>, Vec<String>) {
@@ -4362,9 +4516,8 @@ fn annotation_shape(doc: &Document, ad: &Dictionary) -> (Option<AddedAppearance>
     // Resources: the standard font under /Helv, and nothing else that could draw.
     let resources = resolved_dict(doc, sd.get(b"Resources").ok());
     let fonts = resources.and_then(|r| resolved_dict(doc, r.get(b"Font").ok()));
-    let font = fonts
-        .filter(|f| f.len() == 1)
-        .and_then(|f| resolved_dict(doc, f.get(b"Helv").ok()));
+    let font = fonts.and_then(|f| resolved_dict(doc, f.get(b"Helv").ok()));
+    let other_fonts = fonts.map_or(0, Dictionary::len).saturating_sub(1);
     let proc_set = resources.map(|r| resolved_vec(doc, r.get(b"ProcSet").ok()));
     let expected_proc_set = vec![
         Object::Name(b"PDF".to_vec()),
@@ -4375,6 +4528,8 @@ fn annotation_shape(doc: &Document, ad: &Dictionary) -> (Option<AddedAppearance>
         || proc_set != Some(expected_proc_set)
     {
         problems.push("an appearance stream does not use the standard font and resources".into());
+    } else if other_fonts > 0 {
+        problems.push(OTHER_FONTS.into());
     }
     let mut bbox = [f32::NAN; 4];
     let values = resolved_vec(doc, sd.get(b"BBox").ok());
@@ -4403,12 +4558,16 @@ fn same_box(bbox: [f32; 4], w: f32, h: f32) -> bool {
 /// The annotation's `/Rect`, name and `/Contents` are the caller's to check; this covers what a
 /// reader sees.
 pub fn check_field_annotation(a: &AddedAnnotation, ft: &FieldText) -> Vec<String> {
-    let drawn = field_appearance(ft);
+    let book = LetterBook::default();
+    let drawn = field_appearance(ft, &mut Typesetter::new(&book));
+    // The codes of the letter set's fonts are the whole revision's: only its rebuild, which
+    // version 21 requires, says what they show.
+    let set = ft.face() != Face::Helvetica;
     let expected_da = format!("/Helv {} Tf 0 0 0.35 rg", fmt_num(drawn.size));
     let ok = a.flags == Some(196)
         && a.default_appearance.as_deref() == Some(expected_da.as_str())
         && a.appearance.as_ref().is_some_and(|ap| {
-            same_box(ap.bbox, drawn.w, drawn.h) && ap.content == drawn.content.as_bytes()
+            same_box(ap.bbox, drawn.w, drawn.h) && (set || ap.content == drawn.content.as_bytes())
         });
     if ok {
         Vec::new()
@@ -4452,8 +4611,12 @@ pub fn check_signature_widget(
         (None, Some(_)) => problems.push("an invisible signature draws something".to_string()),
         (Some(_), None) => problems.push("the signature box is not drawn".to_string()),
         (Some(caption), Some(ap)) => {
-            let plain = signature_box(w, h, caption, false);
-            let inked = signature_box(w, h, caption, true);
+            let book = LetterBook::default();
+            let mut typesetter = Typesetter::new(&book);
+            let plain = signature_box(w, h, caption, false, &mut typesetter);
+            let inked = signature_box(w, h, caption, true, &mut typesetter);
+            // As in `check_field_annotation`: with letters of the set, the rebuild says.
+            let set = !typesetter.is_empty();
             let content = String::from_utf8_lossy(&ap.content);
             let drawn = || {
                 content
@@ -4475,7 +4638,7 @@ pub fn check_signature_widget(
                     ops == drawing_ops(drawing, area) && follows_the_rule
                 }),
             };
-            let ok = same_box(ap.bbox, w, h) && shows;
+            let ok = same_box(ap.bbox, w, h) && (set || shows);
             if !ok {
                 problems.push(
                     "the signature box does not show what the engine draws for the verified signer"
@@ -5060,26 +5223,21 @@ fn ascii_caption(s: &str, max: usize) -> String {
 /// With `ink`, the signer's drawing (pen strokes, or a typed signature's filled paths) takes the
 /// left part of the box and the caption the rest. The caption always stays: the drawing says
 /// nothing about who signed.
-#[allow(clippy::too_many_arguments)]
-fn write_signature_appearance(
-    out: &mut Increment,
-    xref: &mut Vec<(ObjectId, usize)>,
-    ap_id: ObjectId,
-    font_id: ObjectId,
+fn signature_appearance(
     w: f32,
     h: f32,
     caption: &SignatureCaption,
     ink: Option<&SignatureDrawing>,
-) {
-    let parts = signature_box(w, h, caption, ink.is_some());
+    typesetter: &mut Typesetter<'_>,
+) -> String {
+    let parts = signature_box(w, h, caption, ink.is_some(), typesetter);
     let drawing = ink.map(|ink| drawing_ops(ink, parts.ink_box));
-    let cs = format!(
+    format!(
         "{}{}{}",
         parts.head,
         drawing.unwrap_or_default(),
         parts.tail
-    );
-    write_form_xobject(out, xref, ap_id, font_id, w, h, &cs);
+    )
 }
 
 /// The content of a signature box, split around the optional drawing.
@@ -5090,15 +5248,23 @@ struct SignatureBox {
     tail: String,
     /// Where the drawing goes, as `[x, y, w, h]` (empty without a drawing).
     ink_box: [f32; 4],
+    /// Whether the name is there in full: not cut, and inside the box.
+    name_whole: bool,
 }
 
 /// What a `w`×`h` signature box shows for `caption`, laid out with or without room for the
 /// signer's drawing at its left. The single definition of the box: the signer writes it and
 /// the verifier compares against it.
-fn signature_box(w: f32, h: f32, caption: &SignatureCaption, with_ink: bool) -> SignatureBox {
+fn signature_box(
+    w: f32,
+    h: f32,
+    caption: &SignatureCaption,
+    with_ink: bool,
+    typesetter: &mut Typesetter<'_>,
+) -> SignatureBox {
     match caption.look {
         BoxLook::Framed => framed_box(w, h, caption, with_ink),
-        BoxLook::Hero => hero_box(w, h, caption, with_ink),
+        BoxLook::Hero => hero_box(w, h, caption, with_ink, typesetter),
     }
 }
 
@@ -5114,6 +5280,7 @@ fn framed_box(w: f32, h: f32, caption: &SignatureCaption, with_ink: bool) -> Sig
     let text_x = if with_ink { pad + ink_w + pad } else { pad };
     let text_w = (w - text_x - pad).max(1.0);
 
+    let whole = caption.signer_name.chars().count() <= 48;
     let name = drawable_caption(&caption.signer_name, 48);
     let footer = drawable_caption(
         &format!(
@@ -5156,6 +5323,14 @@ fn framed_box(w: f32, h: f32, caption: &SignatureCaption, with_ink: bool) -> Sig
         head,
         tail,
         ink_box: [pad, 3.0, ink_w, (h - 6.0).max(0.0)],
+        name_whole: whole
+            && inside(
+                Face::Helvetica,
+                &name,
+                name_size,
+                (text_x, name_y),
+                (w - pad, h),
+            ),
     }
 }
 
@@ -5167,8 +5342,8 @@ fn r2(v: f32) -> String {
 
 /// `s` cut in the middle with an ellipsis (`…`) so it is no wider than `width` at `size`
 /// points; `s` itself when it fits. An email keeps its start and its domain's end.
-fn truncate_middle(s: &str, size: f32, width: f32) -> String {
-    if text_width(s, size) <= width {
+fn truncate_middle(face: Face, s: &str, size: f32, width: f32) -> String {
+    if face.width(s, size) <= width {
         return s.to_string();
     }
     let chars: Vec<char> = s.chars().collect();
@@ -5182,7 +5357,7 @@ fn truncate_middle(s: &str, size: f32, width: f32) -> String {
             .chain(std::iter::once(&'\u{2026}'))
             .chain(&chars[chars.len() - tail..])
             .collect();
-        if text_width(&cut, size) <= width {
+        if face.width(&cut, size) <= width {
             return cut;
         }
     }
@@ -5202,7 +5377,13 @@ fn hero_issuer(issuer: &str) -> String {
 /// [`BoxLook::Hero`]: no fill and no frame, so it reads as ink on the page; the drawing (or the
 /// name) over a thin baseline; the details in one small grey row under it (#555 or darker, for
 /// print and contrast), never below 5 pt where the box allows.
-fn hero_box(w: f32, h: f32, caption: &SignatureCaption, with_ink: bool) -> SignatureBox {
+fn hero_box(
+    w: f32,
+    h: f32,
+    caption: &SignatureCaption,
+    with_ink: bool,
+    typesetter: &mut Typesetter<'_>,
+) -> SignatureBox {
     let pad = 3.0_f32;
     let inner = (w - 2.0 * pad).max(1.0);
     let grey = "0.33 0.33 0.33 rg";
@@ -5211,42 +5392,47 @@ fn hero_box(w: f32, h: f32, caption: &SignatureCaption, with_ink: bool) -> Signa
     } else {
         ("", "Sig")
     };
-    let name = drawable_caption(&format!("{by}{}", caption.signer_name), 72);
-    let sig = drawable_caption(
-        &format!(
-            "{code} {} \u{b7} {} \u{b7} via {}",
-            caption.code,
-            caption.signed_at,
-            hero_issuer(&caption.issuer)
-        ),
-        72,
+    let name = format!("{by}{}", caption.signer_name);
+    let name_face = Face::of(&name, caption.letters);
+    let mut name_whole = name.chars().count() <= 72;
+    let name = caption_in(name_face, &name, 72);
+    let sig = format!(
+        "{code} {} \u{b7} {} \u{b7} via {}",
+        caption.code,
+        caption.signed_at,
+        hero_issuer(&caption.issuer)
     );
+    let sig_face = Face::of(&sig, caption.letters);
+    let sig = caption_in(sig_face, &sig, 72);
     // The details row: the Sig line at the left and, with a drawing, the name at the right.
     // Without a drawing the name is the hero itself, so the row holds the Sig line alone.
     let base = (h * 0.16).clamp(6.0, 8.0);
     let gap = 2.0 * base;
-    let mut rows: Vec<(String, f32, bool)> = Vec::new(); // (text, size, right-aligned)
-    let one_row = |size: f32| text_width(&sig, size) + gap + text_width(&name, size);
+    let mut rows: Vec<(Face, String, f32, bool)> = Vec::new(); // (.., text, size, right-aligned)
+    let one_row = |size: f32| sig_face.width(&sig, size) + gap + name_face.width(&name, size);
     let size = if with_ink {
         let fits = (base * inner / one_row(base)).min(base);
         if fits >= 5.0 {
-            rows.push((sig.clone(), fits, false));
-            rows.push((name.clone(), fits, true));
+            rows.push((sig_face, sig.clone(), fits, false));
+            rows.push((name_face, name.clone(), fits, true));
             fits
         } else {
             // Two rows: the name above the Sig line, cut when needed, small enough that the
             // details take under half the box (never below 4 pt).
             let two = base.min((0.45 * h - 2.0) / 2.0 - 1.5).max(4.0);
-            rows.push((truncate_middle(&name, two, inner), two, false));
-            rows.push((sig.clone(), fit_size(&sig, two, inner), false));
+            let cut = truncate_middle(name_face, &name, two, inner);
+            name_whole &= cut == name;
+            rows.push((name_face, cut, two, false));
+            let size = fit_size_in(sig_face, &sig, two, inner);
+            rows.push((sig_face, sig.clone(), size, false));
             two
         }
     } else {
-        let size = fit_size(&sig, base, inner);
-        rows.push((sig.clone(), size, false));
+        let size = fit_size_in(sig_face, &sig, base, inner);
+        rows.push((sig_face, sig.clone(), size, false));
         size
     };
-    let stacked = rows.iter().filter(|r| !r.2).count() as f32;
+    let stacked = rows.iter().filter(|r| !r.3).count() as f32;
     let leading = size + 1.5;
     let band = ((2.0 + leading * stacked) * 100.0).round() / 100.0;
     let mut tail = String::new();
@@ -5254,35 +5440,38 @@ fn hero_box(w: f32, h: f32, caption: &SignatureCaption, with_ink: bool) -> Signa
     let area_y = band + 2.0;
     let area_h = (h - area_y - pad).max(0.0);
     if !with_ink {
-        let hero = fit_size(&name, (area_h * 0.75).clamp(6.0, 18.0), inner);
+        let hero = fit_size_in(name_face, &name, (area_h * 0.75).clamp(6.0, 18.0), inner);
         let hy = area_y + ((area_h - hero * 0.72) / 2.0).max(0.0);
-        tail.push_str(&format!(
-            "BT\n/Helv {} Tf\n0 0 0 rg\n{} {} Td\n({}) Tj\nET\n",
-            r2(hero),
-            r2(pad),
-            r2(hy),
-            winansi_literal(&name),
+        name_whole &= inside(name_face, &name, hero, (pad, hy), (pad + inner, h));
+        let at = (&r2(pad)[..], &r2(hy)[..]);
+        tail.push_str(&text_ops(
+            typesetter,
+            name_face,
+            &name,
+            &r2(hero),
+            "0 0 0 rg",
+            at,
         ));
     }
     // Rows from the top of the band down; a right-aligned row shares the last left row's line.
     let mut line = 0.0_f32;
-    for (text, sz, right) in &rows {
+    // With a drawing, the name is the row at the right, or the upper of two.
+    let name_row = with_ink.then(|| usize::from(rows.iter().any(|r| r.3)));
+    for (i, (face, text, sz, right)) in rows.iter().enumerate() {
         if !right {
             line += 1.0;
         }
         let y = band - leading * line + 1.5;
         let x = if *right {
-            (w - pad - text_width(text, *sz)).max(pad)
+            (w - pad - face.width(text, *sz)).max(pad)
         } else {
             pad
         };
-        tail.push_str(&format!(
-            "BT\n/Helv {} Tf\n{grey}\n{} {} Td\n({}) Tj\nET\n",
-            r2(*sz),
-            r2(x),
-            r2(y),
-            winansi_literal(text),
-        ));
+        if name_row == Some(i) {
+            name_whole &= inside(*face, text, *sz, (x, y), (w, h));
+        }
+        let at = (&r2(x)[..], &r2(y)[..]);
+        tail.push_str(&text_ops(typesetter, *face, text, &r2(*sz), grey, at));
     }
     tail.push_str("Q\n");
     let head = format!(
@@ -5300,27 +5489,92 @@ fn hero_box(w: f32, h: f32, caption: &SignatureCaption, with_ink: bool) -> Signa
         } else {
             [pad, area_y, 0.0, area_h]
         },
+        name_whole,
     }
 }
 
-/// Write a form XObject `id` with bounding box `w`×`h` drawing `content` with `/Helv` = `font_id`.
+/// The operators that show one line of `text`, which `face` draws, from the point `at`. The
+/// numbers are written as the caller rounds them.
+fn text_ops(
+    typesetter: &mut Typesetter<'_>,
+    face: Face,
+    text: &str,
+    size: &str,
+    color: &str,
+    at: (&str, &str),
+) -> String {
+    let (x, y) = at;
+    match face {
+        Face::Helvetica => format!(
+            "BT\n/Helv {size} Tf\n{color}\n{x} {y} Td\n({}) Tj\nET\n",
+            winansi_literal(text)
+        ),
+        Face::Letters(region) => format!(
+            "BT\n{color}\n{x} {y} Td\n{}ET\n",
+            typesetter.show(text, region, size, &mut None)
+        ),
+    }
+}
+
+/// The fonts of an appearance: the standard one, and those of the letter set by number.
+struct Fonts {
+    helvetica: ObjectId,
+    letters: Vec<(usize, ObjectId)>,
+}
+
+impl Fonts {
+    fn standard(helvetica: ObjectId) -> Self {
+        Fonts {
+            helvetica,
+            letters: Vec::new(),
+        }
+    }
+}
+
+/// A Type 3 font of the letter set an increment embeds ([`typeset::font_object`]).
+struct LetterFont<'a> {
+    font: ObjectId,
+    to_unicode: ObjectId,
+    drawings: Vec<ObjectId>,
+    letters: Vec<&'a crate::letters::Letter>,
+}
+
+impl LetterFont<'_> {
+    fn write(&self, out: &mut Increment, xref: &mut Vec<(ObjectId, usize)>) {
+        let drawings: Vec<u32> = self.drawings.iter().map(|id| id.0).collect();
+        let font = typeset::font_object(&self.letters, &drawings, self.to_unicode.0);
+        write_indirect(out, xref, self.font, &font);
+        let to_unicode = typeset::to_unicode_object(&self.letters);
+        write_indirect(out, xref, self.to_unicode, &to_unicode);
+        for (id, letter) in self.drawings.iter().zip(&self.letters) {
+            write_indirect(out, xref, *id, &typeset::letter_object(letter));
+        }
+    }
+}
+
+/// Write a form XObject `id` with bounding box `w`×`h` drawing `content` with `fonts`.
 fn write_form_xobject(
     out: &mut Increment,
     xref: &mut Vec<(ObjectId, usize)>,
     id: ObjectId,
-    font_id: ObjectId,
+    fonts: &Fonts,
     w: f32,
     h: f32,
     content: &str,
 ) {
     let mut form = Vec::new();
+    let letters: String = fonts
+        .letters
+        .iter()
+        .map(|(i, id)| format!(" /L{i} {} 0 R", id.0))
+        .collect();
     form.extend_from_slice(
         format!(
             "<< /Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 {} {}] \
-             /Resources << /Font << /Helv {} 0 R >> /ProcSet [/PDF /Text] >> /Length {} >>\nstream\n",
+             /Resources << /Font << /Helv {} 0 R{letters} >> /ProcSet [/PDF /Text] >> /Length {} >>\nstream\n",
             fmt_num(w),
             fmt_num(h),
-            font_id.0,
+            fonts.helvetica.0,
             content.len(),
         )
         .as_bytes(),
@@ -5377,34 +5631,6 @@ fn mark_ops(mark: FieldMark, side: f32, y0: f32) -> String {
     }
 }
 
-/// Write a read-only `FreeText` annotation (`annot_id`) drawing a field value inside its field
-/// rectangle, with its own appearance stream (`ap_id`) so every viewer renders it identically.
-/// Flags: Print + ReadOnly + Locked (`/F 196`).
-fn write_field_text(
-    out: &mut Increment,
-    xref: &mut Vec<(ObjectId, usize)>,
-    annot_id: ObjectId,
-    ap_id: ObjectId,
-    font_id: ObjectId,
-    page_id: ObjectId,
-    ft: &FieldText,
-) {
-    let drawn = field_appearance(ft);
-    write_field_annotation(
-        out,
-        xref,
-        annot_id,
-        ap_id,
-        font_id,
-        page_id,
-        ft,
-        drawn.size,
-        drawn.w,
-        drawn.h,
-        &drawn.content,
-    );
-}
-
 /// How a field value is drawn: the font size (also recorded in `/DA`), the form's size and its
 /// content stream.
 struct DrawnField {
@@ -5414,94 +5640,274 @@ struct DrawnField {
     content: String,
 }
 
-/// What the engine draws for `ft`. The single definition of a field value's look: the signer
-/// writes it and the verifier compares against it.
-fn field_appearance(ft: &FieldText) -> DrawnField {
-    let r = ft.rect;
-    let w = (r[2] - r[0]).max(1.0);
-    let h = (r[3] - r[1]).max(1.0);
+/// A line of text where the engine puts it: from `x`, on baseline `y`, at `size` points.
+struct PlacedLine {
+    text: String,
+    x: f32,
+    y: f32,
+    size: f32,
+}
+
+/// Where the text of a field goes in its `w`×`h` rectangle. The single definition: the appearance
+/// is written from it, and [`text_fit`] measures it.
+struct PlacedText {
+    face: Face,
+    lines: Vec<PlacedLine>,
+    /// The font size recorded in `/DA`.
+    size: f32,
+    /// Every character has a place: none was dropped at the most a field draws.
+    complete: bool,
+}
+
+/// The square of a marked field's box or circle (0 without a mark).
+fn mark_side(ft: &FieldText, w: f32, h: f32) -> f32 {
+    match ft.mark {
+        FieldMark::Checkbox { .. } | FieldMark::Radio { .. } => h.min(w),
+        FieldMark::None | FieldMark::Lines => 0.0,
+    }
+}
+
+fn place_text(ft: &FieldText, w: f32, h: f32) -> PlacedText {
+    let longer_than = |max: usize| ft.text.chars().nth(max).is_some();
+    let face = ft.face();
+    let drawn_lines = || multiline_with(&ft.text, |c| face.drawable(c));
     if ft.multiline {
         // Wrapped lines from the top; text that fits at no size is clipped (signing refuses it
         // beforehand, see `layout_multiline`).
-        let (size, lines) = layout_multiline(&ft.text, w, h).unwrap_or_else(|| {
+        let (size, lines) = layout_multiline_in(face, &ft.text, w, h).unwrap_or_else(|| {
             (
                 5.0,
-                wrap_lines(&multiline_text(&ft.text), 5.0, w - 2.0 * FIELD_PAD),
+                wrap_lines(face, &drawn_lines(), 5.0, w - 2.0 * FIELD_PAD),
             )
         });
-        let mut cs = format!(
-            "q\n0 0 {} {} re\nW\nn\nBT\n/Helv {s} Tf\n0 0 0.35 rg\n{l} TL\n{x} {y} Td\n",
-            fmt_num(w),
-            fmt_num(h),
-            s = fmt_num(size),
-            l = fmt_num(size * LEADING),
-            x = fmt_num(FIELD_PAD),
-            // Baseline of the first line: one line down from the top padding, less the descent.
-            y = fmt_num(h - FIELD_PAD - size * 0.95),
-        );
-        for line in &lines {
-            cs.push_str(&format!("({}) Tj\nT*\n", winansi_literal(line)));
-        }
-        cs.push_str("ET\nQ\n");
-        return DrawnField {
+        // Baseline of the first line: one line down from the top padding, less the descent.
+        let first = h - FIELD_PAD - size * 0.95;
+        return PlacedText {
+            face,
+            lines: lines
+                .into_iter()
+                .enumerate()
+                .map(|(i, text)| PlacedLine {
+                    text,
+                    x: FIELD_PAD,
+                    y: first - size * LEADING * i as f32,
+                    size,
+                })
+                .collect(),
             size,
-            w,
-            h,
-            content: cs,
+            complete: !longer_than(MAX_MULTILINE_CHARS),
         };
     }
     if ft.mark == FieldMark::Lines {
         // Rows of equal height, each line sized as a single-line field of that height would be.
-        let text = multiline_text(&ft.text);
+        let text = drawn_lines();
         let lines: Vec<&str> = text.split('\n').collect();
         let row = h / lines.len() as f32;
         let room = (w - 2.0 * FIELD_PAD).max(1.0);
-        let mut first = None;
-        let mut cs = format!("q\n0 0 {} {} re\nW\nn\n", fmt_num(w), fmt_num(h));
-        for (i, line) in lines.iter().enumerate() {
-            let size = fit_size(line, (row * 0.6).clamp(4.0, 14.0), room);
-            let bottom = h - row * (i + 1) as f32;
-            cs.push_str(&format!(
-                "BT\n/Helv {s} Tf\n0 0 0.35 rg\n{x} {y} Td\n({t}) Tj\nET\n",
-                s = fmt_num(size),
-                x = fmt_num(FIELD_PAD),
-                y = fmt_num(bottom + ((row - size) / 2.0).max(1.0) + 1.0),
-                t = winansi_literal(line),
-            ));
-            first.get_or_insert(size);
-        }
-        cs.push_str("Q\n");
-        return DrawnField {
-            size: first.unwrap_or(4.0),
-            w,
-            h,
-            content: cs,
+        let lines: Vec<PlacedLine> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| {
+                let size = fit_size_in(face, line, (row * 0.6).clamp(4.0, 14.0), room);
+                let bottom = h - row * (i + 1) as f32;
+                PlacedLine {
+                    text: line.to_string(),
+                    x: FIELD_PAD,
+                    y: bottom + ((row - size) / 2.0).max(1.0) + 1.0,
+                    size,
+                }
+            })
+            .collect();
+        return PlacedText {
+            face,
+            size: lines.first().map_or(4.0, |l| l.size),
+            lines,
+            complete: !longer_than(MAX_MULTILINE_CHARS),
         };
     }
     // A marked field draws its box or circle in a square at the left, then the caption.
-    let side = if ft.mark == FieldMark::None {
-        0.0
-    } else {
-        h.min(w)
-    };
-    let text = drawable_caption(&ft.text, 120);
+    let side = mark_side(ft, w, h);
+    let text = caption_in(face, &ft.text, MAX_LINE_CHARS);
     let left = if side > 0.0 { side + 3.0 } else { 2.0 };
     // Shrink long text to fit the field width rather than clipping it.
     let room = w - left - FIELD_PAD;
-    let size = fit_size(&text, (h * 0.6).clamp(6.0, 14.0), room.max(1.0));
-    let ty = ((h - size) / 2.0).max(1.0) + 1.0;
-    let mut cs = format!("q\n0 0 {} {} re\nW\nn\n", fmt_num(w), fmt_num(h));
-    cs.push_str(&mark_ops(ft.mark, side, (h - side) / 2.0));
-    if !text.is_empty() && room > 0.0 {
-        cs.push_str(&format!(
-            "BT\n/Helv {s} Tf\n0 0 0.35 rg\n{x} {ty} Td\n({t}) Tj\nET\n",
-            s = fmt_num(size),
-            x = fmt_num(left),
-            ty = fmt_num(ty),
-            t = winansi_literal(&text),
-        ));
+    let size = fit_size_in(face, &text, (h * 0.6).clamp(6.0, 14.0), room.max(1.0));
+    let shown = !text.is_empty() && room > 0.0;
+    PlacedText {
+        face,
+        size,
+        complete: !longer_than(MAX_LINE_CHARS) && (shown || text.is_empty()),
+        lines: shown
+            .then(|| PlacedLine {
+                text,
+                x: left,
+                y: ((h - size) / 2.0).max(1.0) + 1.0,
+                size,
+            })
+            .into_iter()
+            .collect(),
     }
-    cs.push_str("Q\n");
+}
+
+/// How high the ink of `c` rises above the baseline in Helvetica, as a multiple of the font size:
+/// small letters, then capitals, digits and signs, then capitals with an accent.
+pub(crate) fn helvetica_ink_top(c: char) -> f32 {
+    match c {
+        ' ' | '\u{A0}' => 0.0,
+        'a' | 'c' | 'e' | 'g' | 'm'..='s' | 'u'..='z' | '.' | ',' | ':' | ';' | '-' | '_' => 0.54,
+        '\u{C0}'..='\u{C5}' | '\u{C7}'..='\u{CF}' | '\u{D1}'..='\u{D6}' | '\u{D9}'..='\u{DD}' => {
+            0.94
+        }
+        '\u{160}' | '\u{17D}' | '\u{178}' => 0.94,
+        _ => 0.74,
+    }
+}
+
+/// Whether a line of `text` at `size` from the point `at` stays inside the right edge and the top
+/// given by `to`. (Below the baseline and at the left the engine leaves room.)
+fn inside(face: Face, text: &str, size: f32, at: (f32, f32), to: (f32, f32)) -> bool {
+    // Type shrunk to a width reaches it to a rounding.
+    const SLACK: f32 = 0.05;
+    let top = text.chars().map(|c| face.ink_top(c)).fold(0.0, f32::max);
+    at.1 >= 0.0
+        && at.1 + top * size <= to.1 + SLACK
+        && at.0 + face.width(text, size) <= to.0 + SLACK
+}
+
+/// Whether the field shows all of `ft`'s text: no character dropped, none hidden by the edge of
+/// the field, which the appearance clips to.
+pub fn shows_whole(ft: &FieldText) -> bool {
+    let w = (ft.rect[2] - ft.rect[0]).max(1.0);
+    let h = (ft.rect[3] - ft.rect[1]).max(1.0);
+    let placed = place_text(ft, w, h);
+    placed.complete
+        && placed
+            .lines
+            .iter()
+            .all(|l| inside(placed.face, &l.text, l.size, (l.x, l.y), (w, h)))
+}
+
+/// Whether the signature box of `caption` shows the signer's name whole, in a box of `rect` with
+/// or without a drawing. The name comes from the verified identity, so signing never refuses it:
+/// it shrinks, then loses its middle.
+pub(crate) fn shows_name_whole(rect: [f32; 4], caption: &SignatureCaption, with_ink: bool) -> bool {
+    let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
+    let book = LetterBook::default();
+    signature_box(w, h, caption, with_ink, &mut Typesetter::new(&book)).name_whole
+}
+
+/// Whether `text`, composed where the version composes, holds a letter that is drawn as `?`. A line
+/// break or a tab is no letter.
+pub(crate) fn lacks_letters(text: &str, letters: Option<Region>) -> bool {
+    let face = Face::of(text, letters);
+    text.chars()
+        .any(|c| c != '?' && !matches!(c, '\n' | '\r' | '\t') && face.drawable(c) == '?')
+}
+
+/// Whether a field shows a text whole ([`text_fit`]). The counts are of characters (Unicode scalar
+/// values) of the text **as it is drawn**, which is not always the value: an identifier is masked,
+/// a number is in its style, an attachment shows its files' names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct TextFit {
+    /// Every character is inside the field.
+    pub whole: bool,
+    /// How many characters the text has.
+    pub characters: usize,
+    /// To how many characters the text must be shortened, from its end, for the field to show all
+    /// that is left; `characters` when it shows them all.
+    pub fits: usize,
+}
+
+/// Whether the field shows `ft`'s text whole, and how much of it would fit. The engine cuts a line
+/// at [`MAX_LINE_CHARS`], and its type stops shrinking at 4 pt, from where the field's edge hides
+/// the end. It draws as it always did; this only says so.
+pub fn text_fit(ft: &FieldText) -> TextFit {
+    let characters = ft.text.chars().count();
+    let whole = shows_whole(ft);
+    let start_fits = |n: usize| {
+        shows_whole(&FieldText {
+            name: String::new(),
+            text: ft.text.chars().take(n).collect(),
+            ..*ft
+        })
+    };
+    let mut fits = 0;
+    if !whole && !ft.multiline && ft.mark != FieldMark::Lines {
+        // One line: each start in turn, since in a low field a short one may be too tall where a
+        // longer one, in smaller type, is not.
+        let most = characters.saturating_sub(1).min(MAX_LINE_CHARS);
+        fits = (1..=most).rev().find(|n| start_fits(*n)).unwrap_or(0);
+    } else if !whole {
+        let mut over = characters.min(MAX_MULTILINE_CHARS + 1);
+        while over - fits > 1 {
+            let middle = fits + (over - fits) / 2;
+            if start_fits(middle) {
+                fits = middle;
+            } else {
+                over = middle;
+            }
+        }
+    }
+    TextFit {
+        whole,
+        characters,
+        fits: if whole { characters } else { fits },
+    }
+}
+
+/// What the engine draws for `ft`. The single definition of a field value's look: the signer
+/// writes it and the verifier compares against it.
+fn field_appearance(ft: &FieldText, typesetter: &mut Typesetter<'_>) -> DrawnField {
+    let r = ft.rect;
+    let w = (r[2] - r[0]).max(1.0);
+    let h = (r[3] - r[1]).max(1.0);
+    let PlacedText {
+        face, lines, size, ..
+    } = place_text(ft, w, h);
+    let mut cs = format!("q\n0 0 {} {} re\nW\nn\n", fmt_num(w), fmt_num(h));
+    if ft.multiline {
+        // One text object, each line one leading under the other.
+        let font = match face {
+            Face::Helvetica => format!("/Helv {} Tf\n", fmt_num(size)),
+            // Selected where the first letter is shown.
+            Face::Letters(_) => String::new(),
+        };
+        cs.push_str(&format!(
+            "BT\n{font}0 0 0.35 rg\n{l} TL\n{x} {y} Td\n",
+            l = fmt_num(size * LEADING),
+            x = fmt_num(FIELD_PAD),
+            y = fmt_num(h - FIELD_PAD - size * 0.95),
+        ));
+        let mut selected = None;
+        for line in &lines {
+            match face {
+                Face::Helvetica => {
+                    cs.push_str(&format!("({}) Tj\n", winansi_literal(&line.text)));
+                }
+                Face::Letters(region) => {
+                    cs.push_str(&typesetter.show(&line.text, region, &fmt_num(size), &mut selected))
+                }
+            }
+            cs.push_str("T*\n");
+        }
+        cs.push_str("ET\nQ\n");
+    } else {
+        let side = mark_side(ft, w, h);
+        cs.push_str(&mark_ops(ft.mark, side, (h - side) / 2.0));
+        for line in &lines {
+            let at = (&fmt_num(line.x)[..], &fmt_num(line.y)[..]);
+            let size = fmt_num(line.size);
+            cs.push_str(&text_ops(
+                typesetter,
+                face,
+                &line.text,
+                &size,
+                "0 0 0.35 rg",
+                at,
+            ));
+        }
+        cs.push_str("Q\n");
+    }
     DrawnField {
         size,
         w,
@@ -5510,20 +5916,19 @@ fn field_appearance(ft: &FieldText) -> DrawnField {
     }
 }
 
-/// Write the `FreeText` annotation of a field value and its appearance stream `cs`.
+/// Write a read-only `FreeText` annotation (`annot_id`) drawing a field value inside its field
+/// rectangle, with its own appearance stream (`ap_id`) so every viewer renders it identically.
+/// Flags: Print + ReadOnly + Locked (`/F 196`).
 #[allow(clippy::too_many_arguments)]
 fn write_field_annotation(
     out: &mut Increment,
     xref: &mut Vec<(ObjectId, usize)>,
     annot_id: ObjectId,
     ap_id: ObjectId,
-    font_id: ObjectId,
+    fonts: &Fonts,
     page_id: ObjectId,
     ft: &FieldText,
-    size: f32,
-    w: f32,
-    h: f32,
-    cs: &str,
+    drawn: &DrawnField,
 ) {
     let r = ft.rect;
     let annot_body = format!(
@@ -5535,12 +5940,12 @@ fn write_field_annotation(
         fmt_num(r[3]),
         page_id.0,
         esc_pdf_str(&ascii_caption(&ft.name, 64)),
-        pdf_text_string(&field_contents(&ft.text, ft.mark, ft.multiline)),
-        fmt_num(size),
+        pdf_text_string(&field_text_contents(ft)),
+        fmt_num(drawn.size),
         ap_id.0,
     );
     write_indirect(out, xref, annot_id, annot_body.as_bytes());
-    write_form_xobject(out, xref, ap_id, font_id, w, h, cs);
+    write_form_xobject(out, xref, ap_id, fonts, drawn.w, drawn.h, &drawn.content);
 }
 
 /// The subsections of an increment's table: one in-use entry per object, with the object's own
@@ -5903,6 +6308,34 @@ mod tests {
     }
 
     #[test]
+    fn text_of_the_set_wraps_between_ideographs_and_keeps_signs_with_their_word() {
+        let wrap = |text: &str, ems: f32| {
+            let lines = wrap_lines(Face::Letters(Region::Sc), text, 10.0, ems * 10.0);
+            // Nothing is lost but the spaces where a line breaks, and nothing is too wide.
+            let all = |s: &str| s.replace([' ', '\n'], "");
+            assert_eq!(all(&lines.concat()), all(text));
+            for l in &lines {
+                assert!(
+                    Face::Letters(Region::Sc).width(l, 10.0) <= ems * 10.0 + 0.01,
+                    "{l}"
+                );
+            }
+            lines
+        };
+        assert_eq!(wrap("王小明王小明王", 3.0), ["王小明", "王小明", "王"]);
+        // A closing sign stays on the line of what it closes, an opening one goes to the next.
+        assert_eq!(wrap("王小明，王小明", 3.0), ["王小", "明，王", "小明"]);
+        assert_eq!(wrap("王小（明）王", 3.0), ["王小", "（明）", "王"]);
+        // A Latin word is kept whole; Korean breaks at its spaces.
+        assert_eq!(wrap("王 Łukasz 明", 4.0), ["王", "Łukasz", "明"]);
+        assert_eq!(wrap("김민수 김민수", 4.0), ["김민수", "김민수"]);
+        // A word wider than the line is cut; line breaks and empty lines are kept.
+        assert_eq!(wrap("김민수김", 3.0), ["김민수", "김"]);
+        assert_eq!(wrap("王\n\n  明 ", 4.0), ["王", "", "  明"]);
+        assert_eq!(wrap("", 4.0), [""]);
+    }
+
+    #[test]
     fn helvetica_widths_match_the_font_metrics() {
         // H 722 + e 556 + l 222 + l 222 + o 556 = 2278 units.
         assert!((text_width("Hello", 10.0) - 22.78).abs() < 1e-4);
@@ -5924,14 +6357,16 @@ mod tests {
         // initials box (60 x 32 pt) the widest three keep the full 14 pt; in the smallest one
         // (36 x 20 pt) they shrink to fit its width instead of being clipped.
         let stamp = |text: &str, w: f32, h: f32| {
-            field_appearance(&FieldText {
+            let ft = FieldText {
                 name: "signpdf-field-ini".into(),
                 page_index: 0,
                 rect: [0.0, 0.0, w, h],
                 text: text.into(),
                 mark: FieldMark::None,
                 multiline: false,
-            })
+                letters: None,
+            };
+            field_appearance(&ft, &mut Typesetter::new(&LetterBook::default()))
         };
         for letters in ["WWW", "ŒŒŒ", "MMM", "JvB", "A"] {
             let d = stamp(letters, 60.0, 32.0);
@@ -5952,10 +6387,16 @@ mod tests {
     #[test]
     fn wrapping_keeps_line_breaks_and_splits_only_oversized_words() {
         // "aaa bbb" is 34.5 pt wide at 10 pt.
-        assert_eq!(wrap_lines("aaa bbb ccc", 10.0, 40.0), ["aaa bbb", "ccc"]);
-        assert_eq!(wrap_lines("one\n\ntwo", 10.0, 100.0), ["one", "", "two"]);
+        assert_eq!(
+            wrap_lines(Face::Helvetica, "aaa bbb ccc", 10.0, 40.0),
+            ["aaa bbb", "ccc"]
+        );
+        assert_eq!(
+            wrap_lines(Face::Helvetica, "one\n\ntwo", 10.0, 100.0),
+            ["one", "", "two"]
+        );
         // A word wider than the field is split by characters, never dropped.
-        let lines = wrap_lines("ab WWWWWWWW cd", 10.0, 30.0);
+        let lines = wrap_lines(Face::Helvetica, "ab WWWWWWWW cd", 10.0, 30.0);
         assert_eq!(lines.concat().replace(' ', ""), "abWWWWWWWWcd");
         assert!(
             lines.iter().all(|l| text_width(l, 10.0) <= 30.0),
@@ -6133,7 +6574,7 @@ mod tests {
         );
         // A no-break space does not offer a line break; a plain one does.
         assert_eq!(
-            wrap_lines("aaa\u{a0}bbb ccc", 10.0, 40.0),
+            wrap_lines(Face::Helvetica, "aaa\u{a0}bbb ccc", 10.0, 40.0),
             ["aaa\u{a0}bbb", "ccc"]
         );
         // The rendition of older versions had `?` for all of them.
@@ -6150,6 +6591,17 @@ mod appearance_tests {
     use super::*;
     use crate::ink::{stroke_ops, INK_PEN};
 
+    /// The box and the field as every version draws them with the standard font.
+    fn signature_box(w: f32, h: f32, caption: &SignatureCaption, with_ink: bool) -> SignatureBox {
+        let book = LetterBook::default();
+        super::signature_box(w, h, caption, with_ink, &mut Typesetter::new(&book))
+    }
+
+    fn field_appearance(ft: &FieldText) -> DrawnField {
+        let book = LetterBook::default();
+        super::field_appearance(ft, &mut Typesetter::new(&book))
+    }
+
     fn field(text: &str, mark: FieldMark, multiline: bool, rect: [f32; 4]) -> FieldText {
         FieldText {
             name: "signpdf-field-x".into(),
@@ -6158,6 +6610,38 @@ mod appearance_tests {
             text: text.into(),
             mark,
             multiline,
+            letters: None,
+        }
+    }
+
+    /// The exact bytes field values have had since before envelope schema version 21, for sizes and
+    /// texts that few documents have. The verifier compares them: a change here makes documents
+    /// already signed fail verification. Add a new look for a new version instead.
+    #[test]
+    #[allow(clippy::type_complexity)]
+    fn field_values_keep_their_bytes_at_the_edges() {
+        let cases: Vec<([f32; 2], FieldMark, bool, String, [f32; 3], &str)> = vec![
+            ([120.0, 20.0], FieldMark::None, false, "Zoë (Łódź) 漢\\n\nb".to_string(), [12.0, 120.0, 20.0], "q\n0 0 120 20 re\nW\nn\nBT\n/Helv 12 Tf\n0 0 0.35 rg\n2 5 Td\n(Zo\\353 \\(?\\363d?\\) ?\\\\n?b) Tj\nET\nQ\n"),
+            ([0.5, -3.0], FieldMark::None, false, "Ada".to_string(), [4.0, 1.0, 1.0], "q\n0 0 1 1 re\nW\nn\nQ\n"),
+            ([30.0, 6.0], FieldMark::Checkbox { checked: true }, false, "Élan vital".to_string(), [4.683264, 30.0, 6.0], "q\n0 0 30 6 re\nW\nn\n0 0 0.35 RG\n0.8 w\n1 1 4 4 re\nS\n1 w\n1 J\n1 j\n1.8 3.08 m\n2.68 2.04 l\n4.2 4.04 l\nS\nBT\n/Helv 4.683264 Tf\n0 0 0.35 rg\n9 2 Td\n(\\311lan vital) Tj\nET\nQ\n"),
+            ([9.25, 14.5], FieldMark::Radio { selected: false }, false, "No".to_string(), [4.0, 9.25, 14.5], "q\n0 0 9.25 14.5 re\nW\nn\n0 0 0.35 RG\n0.8 w\n8.14 7.25 m\n8.14 9.19 6.57 10.77 4.63 10.77 c\n2.68 10.77 1.11 9.19 1.11 7.25 c\n1.11 5.31 2.68 3.74 4.63 3.74 c\n6.57 3.74 8.14 5.31 8.14 7.25 c\nS\nQ\n"),
+            ([200.0, 9.0], FieldMark::Lines, false, "Total: 250.00 USD\r\nHeld\ton a card\n".to_string(), [4.0, 200.0, 9.0], "q\n0 0 200 9 re\nW\nn\nBT\n/Helv 4 Tf\n0 0 0.35 rg\n2 8 Td\n(Total: 250.00 USD) Tj\nET\nBT\n/Helv 4 Tf\n0 0 0.35 rg\n2 5 Td\n(Held on a card) Tj\nET\nBT\n/Helv 4 Tf\n0 0 0.35 rg\n2 2 Td\n() Tj\nET\nQ\n"),
+            ([60.5, 33.333], FieldMark::None, true, "One two three\r\n\r\nfour\n".to_string(), [6.0, 60.5, 33.333008], "q\n0 0 60.5 33.333008 re\nW\nn\nBT\n/Helv 6 Tf\n0 0 0.35 rg\n7.2000003 TL\n2 25.633007 Td\n(One two three) Tj\nT*\n() Tj\nT*\n(four) Tj\nT*\n() Tj\nT*\nET\nQ\n"),
+            ([8.0, 9.0], FieldMark::None, true, "Wide é".to_string(), [5.0, 8.0, 9.0], "q\n0 0 8 9 re\nW\nn\nBT\n/Helv 5 Tf\n0 0 0.35 rg\n6 TL\n2 2.25 Td\n(W) Tj\nT*\n(id) Tj\nT*\n(e) Tj\nT*\n(\\351) Tj\nT*\nET\nQ\n"),
+            ([300.0, 12.0], FieldMark::None, false, "ab ".repeat(40) + "c", [5.323741, 300.0, 12.0], "q\n0 0 300 12 re\nW\nn\nBT\n/Helv 5.323741 Tf\n0 0 0.35 rg\n2 4.3381295 Td\n(ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ) Tj\nET\nQ\n"),
+            ([400.0, 500.0], FieldMark::None, true, "word ".repeat(400) + "x", [10.0, 400.0, 500.0], "81a03b8a37254b7ee68cbac5a68c88640fed21535d23cbe2a4446f82527bbac5"),
+        ];
+        for ([w, h], mark, multiline, text, size, expected) in cases {
+            let rect = [72.0, 300.0, 72.0 + w, 300.0 + h];
+            let drawn = field_appearance(&field(&text, mark, multiline, rect));
+            assert_eq!([drawn.size, drawn.w, drawn.h], size, "{text:?}");
+            if expected.starts_with('q') {
+                assert_eq!(drawn.content, expected, "{text:?}");
+            } else {
+                // Too long to write out: its SHA-256.
+                let sha256 = hex::encode(Sha256::digest(drawn.content.as_bytes()));
+                assert_eq!(sha256, expected, "{text:?}");
+            }
         }
     }
 
@@ -6245,11 +6729,11 @@ mod appearance_tests {
     #[test]
     fn a_long_name_is_cut_in_the_middle() {
         let long = "a.very.long.address.for.someone@an-example-company.example.com";
-        let cut = truncate_middle(long, 6.0, 90.0);
+        let cut = truncate_middle(Face::Helvetica, long, 6.0, 90.0);
         assert!(text_width(&cut, 6.0) <= 90.0, "{cut}");
         assert!(cut.starts_with("a.very") && cut.ends_with(".com") && cut.contains('\u{2026}'));
         assert_eq!(
-            truncate_middle("bob@example.com", 6.0, 90.0),
+            truncate_middle(Face::Helvetica, "bob@example.com", 6.0, 90.0),
             "bob@example.com"
         );
         assert_eq!(hero_issuer("google"), "Google");
@@ -6263,6 +6747,7 @@ mod appearance_tests {
             signed_at: "2026-10-10 13:27 UTC".into(),
             issuer: "google".into(),
             look: BoxLook::Framed,
+            letters: None,
             approval: false,
         }
     }

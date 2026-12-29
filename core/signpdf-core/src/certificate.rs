@@ -7,10 +7,14 @@
 //! certificate names). It is a separate file because appending a page to the signed PDF would
 //! break the "last signature covers the whole file" rule.
 
+use std::collections::BTreeSet;
+
 use crate::error::{Result, SignPdfError};
-use crate::model::{RecordKind, SlotAction};
+use crate::letters::typeset::{self, Face, LetterBook, Typesetter};
+use crate::letters::{self, GroupAddress, Letter, LetterForms, Region};
+use crate::model::{Envelope, RecordKind, SignatureRecord, SlotAction};
 use crate::oidc::{Basis, Method};
-use crate::pades::winansi_literal;
+use crate::pades::{self, drawable, winansi_literal};
 use crate::public_form::PublicForm;
 use crate::trust::TrustStore;
 use crate::workflow::{self, human_time, SignatureStatus, VerificationReport};
@@ -20,12 +24,16 @@ const PAGE_H: f32 = 792.0;
 const MARGIN: f32 = 54.0;
 const LINE: f32 = 13.0;
 const WRAP: usize = 96;
+/// The size of the certificate's texts.
+const TEXT_SIZE: f32 = 9.0;
 
 /// A styled line of the report.
 enum Line {
     Title(String),
     Heading(String),
     Text(String),
+    /// A text that a signer's revision drew with these forms of the letters.
+    Drawn(String, Option<LetterForms>),
     Blank,
 }
 
@@ -34,6 +42,76 @@ pub const DEFAULT_CERTIFICATE_PRODUCT: &str = "SignPDF";
 
 /// The longest product name a certificate accepts, in characters.
 pub const MAX_CERTIFICATE_PRODUCT_LEN: usize = 40;
+
+/// What a host says about the certificate it asks for ([`completion_certificate_with`]).
+#[derive(Debug, Clone, Default)]
+pub struct CertificateOptions<'a> {
+    /// The product the certificate names, as in [`completion_certificate_named`]; absent:
+    /// [`DEFAULT_CERTIFICATE_PRODUCT`].
+    pub product: Option<&'a str>,
+    /// The host's page of public forms, as in [`completion_certificate_for_form`].
+    pub form_page: Option<&'a str>,
+    /// Drawings of the letters outside the standard font, for names and titles: the document
+    /// itself holds only those of the text its signers' revisions drew.
+    pub letters: LetterBook,
+    /// The form Han characters take where the document does not say.
+    pub letter_forms: LetterForms,
+}
+
+/// A certificate, and the drawings it lacks.
+#[derive(Debug, Clone)]
+pub struct Certificate {
+    pub pdf: Vec<u8>,
+    /// The groups of the letter set that would draw the letters shown as `?`: a host that can
+    /// fetch them adds them to [`CertificateOptions::letters`] and asks again.
+    pub missing: Vec<GroupAddress>,
+}
+
+/// Verify `pdf` against `trust` and render a certificate of completion for it, with `options`.
+pub fn completion_certificate_with(
+    pdf: &[u8],
+    trust: &TrustStore,
+    options: &CertificateOptions,
+) -> Result<Certificate> {
+    let product = options.product.unwrap_or(DEFAULT_CERTIFICATE_PRODUCT);
+    check_product(product)?;
+    let report = workflow::verify(pdf, trust)?;
+    let mut book = options.letters.clone();
+    if let Some(env) = &report.envelope {
+        book.extend(letters_drawn(pdf, env));
+    }
+    let forms = options.letter_forms;
+    Ok(
+        match options.form_page.and_then(|p| PublicForm::of(&report, p)) {
+            Some(form) => render_with(&form.named(&report), product, Some(&form), &book, forms),
+            None => render_with(&report, product, None, &book, forms),
+        },
+    )
+}
+
+/// The proven letters that the signers' revisions of `pdf` drew, each read in its own revision: from the
+/// base its record names to the end its signature covers. Nothing else in the file is read for them.
+fn letters_drawn(pdf: &[u8], env: &Envelope) -> LetterBook {
+    let mut book = LetterBook::default();
+    let drew = |s: &&SignatureRecord| s.letters.is_some_and(|l| l != LetterForms::Plain);
+    let mut records = env.signatures.iter().filter(drew).peekable();
+    if records.peek().is_none() {
+        return book;
+    }
+    let Ok(scan) = pades::pades_verify_all(pdf) else {
+        return book;
+    };
+    for record in records {
+        let start = usize::try_from(record.signed_prefix_len).unwrap_or(usize::MAX);
+        // In the order of their ends.
+        let end = scan.signatures.iter().map(|s| s.covered_end);
+        let end = end.into_iter().find(|end| *end > start);
+        if let Some(revision) = end.and_then(|end| pdf.get(..end)) {
+            book.extend(typeset::letters_of_increment(revision, start));
+        }
+    }
+    book
+}
 
 /// Verify `pdf` against `trust` and render a certificate of completion for it.
 pub fn completion_certificate(pdf: &[u8], trust: &TrustStore) -> Result<Vec<u8>> {
@@ -48,9 +126,11 @@ pub fn completion_certificate_named(
     trust: &TrustStore,
     product: &str,
 ) -> Result<Vec<u8>> {
-    check_product(product)?;
-    let report = workflow::verify(pdf, trust)?;
-    Ok(render_named(&report, product))
+    let options = CertificateOptions {
+        product: Some(product),
+        ..Default::default()
+    };
+    Ok(completion_certificate_with(pdf, trust, &options)?.pdf)
 }
 
 /// [`completion_certificate_named`] for a document signed on one of the host's public forms, whose
@@ -67,9 +147,12 @@ pub fn completion_certificate_for_form(
     product: &str,
     form_page: &str,
 ) -> Result<Vec<u8>> {
-    check_product(product)?;
-    let report = workflow::verify(pdf, trust)?;
-    Ok(render_for_form(&report, product, form_page))
+    let options = CertificateOptions {
+        product: Some(product),
+        form_page: Some(form_page),
+        ..Default::default()
+    };
+    Ok(completion_certificate_with(pdf, trust, &options)?.pdf)
 }
 
 fn check_product(product: &str) -> Result<()> {
@@ -86,29 +169,35 @@ fn check_product(product: &str) -> Result<()> {
     Ok(())
 }
 
-/// Render a certificate from an existing verification report.
+/// Render a certificate from an existing verification report, without the letters the document
+/// itself holds ([`completion_certificate`] draws them).
 pub fn render(report: &VerificationReport) -> Vec<u8> {
     render_named(report, DEFAULT_CERTIFICATE_PRODUCT)
 }
 
 /// [`render`] naming `product` ([`completion_certificate_named`]).
 pub fn render_named(report: &VerificationReport, product: &str) -> Vec<u8> {
-    render_with(report, product, None)
+    let no_letters = LetterBook::default();
+    render_with(report, product, None, &no_letters, LetterForms::default()).pdf
 }
 
 /// [`render_named`] for a public form ([`completion_certificate_for_form`]).
 pub fn render_for_form(report: &VerificationReport, product: &str, form_page: &str) -> Vec<u8> {
-    match PublicForm::of(report, form_page) {
-        Some(form) => render_with(&form.named(report), product, Some(&form)),
-        None => render_named(report, product),
-    }
+    let Some(form) = PublicForm::of(report, form_page) else {
+        return render_named(report, product);
+    };
+    let (report, no_letters) = (form.named(report), LetterBook::default());
+    let forms = LetterForms::default();
+    render_with(&report, product, Some(&form), &no_letters, forms).pdf
 }
 
 fn render_with(
     report: &VerificationReport,
     product: &str,
     public_form: Option<&PublicForm>,
-) -> Vec<u8> {
+    book: &LetterBook,
+    forms: LetterForms,
+) -> Certificate {
     let mut lines: Vec<Line> = Vec::new();
     let env = report.envelope.as_ref();
     lines.push(Line::Title(format!("{product} Certificate of Completion")));
@@ -164,6 +253,8 @@ fn render_with(
         "TEST DOCUMENT - not a legal signature: made in a signing service's test environment"
     } else if report.valid {
         "VALID - intact, and every identity is anchored in the verifier's trust store"
+    } else if report.trusted_time_pending && report.unsigned() {
+        "NOT SIGNED - intact, but nobody has signed this copy"
     } else if report.trusted_time_pending {
         "NOT YET VERIFIED - intact, but some identities count only once a trusted timestamp \
          covers their signature, and none does yet"
@@ -182,6 +273,10 @@ fn render_with(
         "completed - every signer signed and every approver approved"
     } else if report.complete {
         "completed - all signers signed"
+    } else if report.unsigned() && approvals {
+        "no signatures or approvals in this copy"
+    } else if report.unsigned() {
+        "no signatures in this copy"
     } else if approvals {
         "in progress - signatures or approvals outstanding"
     } else {
@@ -214,6 +309,10 @@ fn render_with(
                 human_time(&e.time),
                 tsa_label(&e.tsa_name)
             ),
+            None if report.unsigned() => {
+                "Signing times: none. Any time below comes from the device of the person who acted, not independently confirmed"
+                    .into()
+            }
             None => "Signing times: no trusted timestamp yet; the times below are the signers' \
                      device clocks, not independently confirmed"
                 .into(),
@@ -351,13 +450,17 @@ fn render_with(
             for f in filled {
                 // A field by its name when the preparer gave it one (envelope schema 16), as the
                 // smart-field lines below call it; else by its id, as before.
-                lines.push(Line::Text(format!(
-                    "{} ({:?}, signer {}): {}",
-                    f.name.as_deref().unwrap_or(&f.id),
-                    f.field_type,
-                    f.assigned_signer,
-                    value_as_drawn(f)
-                )));
+                let by = |r: &&crate::model::SignatureRecord| r.signer_id == f.assigned_signer;
+                lines.push(Line::Drawn(
+                    format!(
+                        "{} ({:?}, signer {}): {}",
+                        f.name.as_deref().unwrap_or(&f.id),
+                        f.field_type,
+                        f.assigned_signer,
+                        value_as_drawn(f)
+                    ),
+                    env.signatures.iter().find(by).and_then(|r| r.letters),
+                ));
             }
             lines.push(Line::Blank);
         }
@@ -406,6 +509,29 @@ fn render_with(
         }
         lines.push(Line::Blank);
     }
+    finish(lines, product, book, forms)
+}
+
+/// Draw `lines`, after which come what the certificate could not show and what it is.
+fn finish(
+    mut lines: Vec<Line>,
+    product: &str,
+    book: &LetterBook,
+    forms: LetterForms,
+) -> Certificate {
+    let mut writer = Writer::new(book, forms);
+    // Every letter gets its place first, so that the note below tells what is drawn.
+    for line in &lines {
+        writer.reserve(line);
+    }
+    if lines.iter().any(|l| writer.replaces(l)) {
+        lines.push(Line::Text(
+            "Characters that could not be drawn on this certificate are shown as '?'. The signed \
+             record in the PDF holds the full text."
+                .into(),
+        ));
+        lines.push(Line::Blank);
+    }
     lines.push(Line::Text(format!(
         "This certificate summarizes one verification of the signed PDF named above by its \
          SHA-256, with the trust settings of the computer that produced it. It is not itself \
@@ -413,7 +539,7 @@ fn render_with(
          check that the file is intact, but not who signed it."
     )));
 
-    layout_pdf(&lines, product)
+    layout_pdf(&lines, product, writer)
 }
 
 /// What the document proves about the public form it is a copy of, and what it does not.
@@ -671,30 +797,171 @@ fn push_status(lines: &mut Vec<Line>, s: &SignatureStatus, indent: Option<&str>)
     }
 }
 
-/// Greedy word wrap at `width` characters.
-fn wrap(s: &str, width: usize) -> Vec<String> {
+/// What draws one character of the certificate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Helvetica,
+    Letters(Region),
+    /// `?`, in Helvetica: the set has no such letter, its drawing is not at hand, or the
+    /// certificate holds as many as it may.
+    Nothing,
+}
+
+/// Draws the certificate's texts: in Helvetica, and the letters it lacks from the letter set.
+struct Writer<'a> {
+    book: &'a LetterBook,
+    forms: LetterForms,
+    typesetter: Typesetter<'a>,
+    missing: BTreeSet<GroupAddress>,
+}
+
+impl<'a> Writer<'a> {
+    fn new(book: &'a LetterBook, forms: LetterForms) -> Self {
+        Writer {
+            book,
+            forms,
+            typesetter: Typesetter::new(book),
+            missing: BTreeSet::new(),
+        }
+    }
+
+    /// The text of a line as it is drawn, and the region whose forms its letters take.
+    fn text(&self, line: &Line) -> (String, Region) {
+        let (text, forms) = match line {
+            Line::Title(t) | Line::Heading(t) | Line::Text(t) => (t.as_str(), None),
+            Line::Drawn(t, forms) => (t.as_str(), *forms),
+            Line::Blank => ("", None),
+        };
+        let han = forms
+            .and_then(LetterForms::region)
+            .or(self.forms.region())
+            .unwrap_or(Region::Sc);
+        let text = typeset::compose(text);
+        match Face::of(&text, Some(han)) {
+            Face::Letters(region) => (text, region),
+            Face::Helvetica => (text, han),
+        }
+    }
+
+    /// Give the letters of a line that Helvetica lacks their places in the fonts, in the form asked
+    /// for, else in any the document holds.
+    fn reserve(&mut self, line: &Line) {
+        let (text, region) = self.text(line);
+        for c in text.chars().filter(|c| !in_helvetica(*c)) {
+            let mut forms = std::iter::once(region).chain(Region::ALL);
+            forms.any(|r| self.typesetter.reserve(c, r));
+            if letters::covers(c) && self.book.get(c, region).is_none() {
+                self.missing.insert(GroupAddress::of(c, region));
+            }
+        }
+    }
+
+    /// What draws `c`, once its line is reserved.
+    fn source(&self, c: char, region: Region) -> Source {
+        if in_helvetica(c) {
+            return Source::Helvetica;
+        }
+        std::iter::once(region)
+            .chain(Region::ALL)
+            .find(|r| self.typesetter.has(c, *r))
+            .map_or(Source::Nothing, Source::Letters)
+    }
+
+    /// Whether a line shows `?` in place of a letter.
+    fn replaces(&self, line: &Line) -> bool {
+        let (text, region) = self.text(line);
+        text.chars()
+            .any(|c| self.source(c, region) == Source::Nothing)
+    }
+
+    /// How much of a line's width a character takes, one of Helvetica counting as 1.
+    fn units(&self, c: char, region: Region) -> f32 {
+        match self.source(c, region) {
+            Source::Letters(_) => {
+                let points = f32::from(letters::width(c).unwrap_or(0)) * TEXT_SIZE / 1000.0;
+                (points * WRAP as f32 / (PAGE_W - 2.0 * MARGIN)).max(1.0)
+            }
+            _ => 1.0,
+        }
+    }
+
+    /// The operators that show a text from the current point, `font` being selected at
+    /// [`TEXT_SIZE`].
+    fn show(&mut self, text: &str, region: Region) -> String {
+        let mut out = String::new();
+        let mut current = None;
+        let mut rest = text;
+        while let Some(first) = rest.chars().next() {
+            let source = self.source(first, region);
+            let from_set = |s| matches!(s, Source::Letters(_));
+            // One run: the same region's letters, or anything Helvetica draws.
+            let end = rest
+                .char_indices()
+                .find(|(_, c)| {
+                    let s = self.source(*c, region);
+                    if from_set(source) {
+                        s != source
+                    } else {
+                        from_set(s)
+                    }
+                })
+                .map_or(rest.len(), |(i, _)| i);
+            let (run, after) = rest.split_at(end);
+            rest = after;
+            match source {
+                Source::Letters(r) => {
+                    let size = format!("{TEXT_SIZE}");
+                    out.push_str(&self.typesetter.show(run, r, &size, &mut current));
+                }
+                _ => {
+                    if current.take().is_some() {
+                        out.push_str(&format!("/F1 {TEXT_SIZE} Tf\n"));
+                    }
+                    out.push_str(&format!("({}) Tj\n", winansi_literal(run)));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Whether the certificate draws `c` in Helvetica, whatever the letters at hand.
+fn in_helvetica(c: char) -> bool {
+    c.is_whitespace() || c == '?' || drawable(c) != '?'
+}
+
+/// Greedy word wrap at `width`, `units` giving how much of it a character takes.
+fn wrap(s: &str, width: usize, units: impl Fn(char) -> f32) -> Vec<String> {
+    let spaces = s.chars().take(width / 2).take_while(|c| *c == ' ');
+    let indent: String = spaces.collect();
+    let width = width as f32;
+    let length = |s: &str| s.chars().map(&units).sum::<f32>();
+    let room = width - length(&indent);
     let mut out = Vec::new();
-    let indent: String = s.chars().take_while(|c| *c == ' ').collect();
     let mut cur = String::new();
     for word in s.split_whitespace() {
-        let mut word = word.to_string();
-        while word.chars().count() > width {
-            let head: String = word.chars().take(width).collect();
-            let tail: String = word.chars().skip(width).collect();
-            if !cur.is_empty() {
-                out.push(std::mem::take(&mut cur));
+        // A word wider than a line fills lines of its own; its end goes on as a word.
+        let (mut from, mut taken) = (0, 0.0);
+        for (i, c) in word.char_indices() {
+            let wide = units(c);
+            if i > from && taken + wide > room {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                out.push(format!("{indent}{}", &word[from..i]));
+                (from, taken) = (i, 0.0);
             }
-            out.push(format!("{indent}{head}"));
-            word = tail;
+            taken += wide;
         }
-        if cur.chars().count() + word.chars().count() + 1 > width && !cur.is_empty() {
+        let word = &word[from..];
+        if length(&cur) + taken + 1.0 > width && !cur.is_empty() {
             out.push(std::mem::take(&mut cur));
         }
         if cur.is_empty() {
             cur = format!("{indent}{word}");
         } else {
             cur.push(' ');
-            cur.push_str(&word);
+            cur.push_str(word);
         }
     }
     if !cur.is_empty() || out.is_empty() {
@@ -704,23 +971,24 @@ fn wrap(s: &str, width: usize) -> Vec<String> {
 }
 
 /// Lay out `lines` on US-Letter pages and serialize a complete PDF.
-fn layout_pdf(lines: &[Line], product: &str) -> Vec<u8> {
+fn layout_pdf(lines: &[Line], product: &str, mut writer: Writer) -> Certificate {
     // (font resource, size, text) per physical line, then paginate.
-    let mut phys: Vec<(&str, f32, String)> = Vec::new();
+    let mut phys: Vec<(&str, f32, String, Region)> = Vec::new();
     for l in lines {
         match l {
-            Line::Title(t) => phys.push(("F2", 16.0, t.clone())),
-            Line::Heading(t) => phys.push(("F2", 11.0, t.clone())),
-            Line::Text(t) => {
-                for w in wrap(t, WRAP) {
-                    phys.push(("F1", 9.0, w));
+            Line::Title(t) => phys.push(("F2", 16.0, t.clone(), Region::Sc)),
+            Line::Heading(t) => phys.push(("F2", 11.0, t.clone(), Region::Sc)),
+            Line::Text(_) | Line::Drawn(..) => {
+                let (text, region) = writer.text(l);
+                for w in wrap(&text, WRAP, |c| writer.units(c, region)) {
+                    phys.push(("F1", TEXT_SIZE, w, region));
                 }
             }
-            Line::Blank => phys.push(("F1", 9.0, String::new())),
+            Line::Blank => phys.push(("F1", TEXT_SIZE, String::new(), Region::Sc)),
         }
     }
     let per_page = ((PAGE_H - 2.0 * MARGIN) / LINE) as usize;
-    let pages: Vec<&[(&str, f32, String)]> = phys.chunks(per_page.max(1)).collect();
+    let pages: Vec<&[(&str, f32, String, Region)]> = phys.chunks(per_page.max(1)).collect();
     let n_pages = pages.len().max(1);
 
     // Object layout: 1 catalog, 2 pages, 3 F1, 4 F2, then (page, content) pairs.
@@ -743,19 +1011,38 @@ fn layout_pdf(lines: &[Line], product: &str) -> Vec<u8> {
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
             .to_vec(),
     );
-    for (i, page_lines) in pages.iter().enumerate() {
+    // Then the letter fonts, which every page may name, so the pages' texts come first.
+    let mut contents = Vec::new();
+    for page_lines in &pages {
         let mut cs = String::new();
         let mut y = PAGE_H - MARGIN;
-        for (font, size, text) in page_lines.iter() {
+        for (font, size, text, region) in page_lines.iter() {
             if !text.is_empty() {
+                let shown = writer.show(text, *region);
                 cs.push_str(&format!(
-                    "BT /{font} {size} Tf {MARGIN} {y:.1} Td ({}) Tj ET\n",
-                    // Names and titles keep their accents; a character the font lacks is `?`.
-                    winansi_literal(text)
+                    "BT /{font} {size} Tf {MARGIN} {y:.1} Td {} ET\n",
+                    shown.trim_end()
                 ));
             }
             y -= LINE;
         }
+        contents.push(cs);
+    }
+    let missing = writer.missing.into_iter().collect();
+    // Every letter shown has its drawing, and no more than fit were shown.
+    let fonts = writer.typesetter.finish().unwrap_or_default();
+    let mut font_resources = String::new();
+    let mut letter_objects = Vec::new();
+    for (i, letters) in fonts.iter().enumerate() {
+        let id = 5 + 2 * n_pages + letter_objects.len();
+        font_resources.push_str(&format!(" /L{i} {id} 0 R"));
+        let drawing = |n: usize| (id + 2 + n) as u32;
+        let drawings: Vec<u32> = (0..letters.len()).map(drawing).collect();
+        letter_objects.push(typeset::font_object(letters, &drawings, id as u32 + 1));
+        letter_objects.push(typeset::to_unicode_object(letters));
+        letter_objects.extend(letters.iter().map(|l: &&Letter| typeset::letter_object(l)));
+    }
+    for (i, mut cs) in contents.into_iter().enumerate() {
         cs.push_str(&format!(
             "BT /F1 8 Tf {MARGIN} 30 Td ({} certificate of completion - page {} of {}) Tj ET\n",
             winansi_literal(product),
@@ -766,7 +1053,7 @@ fn layout_pdf(lines: &[Line], product: &str) -> Vec<u8> {
         objects.push(
             format!(
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {PAGE_W} {PAGE_H}] \
-                 /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {content_id} 0 R >>"
+                 /Resources << /Font << /F1 3 0 R /F2 4 0 R{font_resources} >> >> /Contents {content_id} 0 R >>"
             )
             .into_bytes(),
         );
@@ -775,6 +1062,7 @@ fn layout_pdf(lines: &[Line], product: &str) -> Vec<u8> {
         stream.extend_from_slice(b"\nendstream");
         objects.push(stream);
     }
+    objects.append(&mut letter_objects);
 
     let mut buf: Vec<u8> = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets = Vec::with_capacity(objects.len());
@@ -793,7 +1081,7 @@ fn layout_pdf(lines: &[Line], product: &str) -> Vec<u8> {
     buf.extend_from_slice(
         format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
     );
-    buf
+    Certificate { pdf: buf, missing }
 }
 
 #[cfg(test)]
@@ -802,10 +1090,71 @@ mod tests {
 
     #[test]
     fn wrap_breaks_long_lines_and_words() {
-        let w = wrap(&"word ".repeat(50), 20);
+        let w = wrap(&"word ".repeat(50), 20, |_| 1.0);
         assert!(w.iter().all(|l| l.chars().count() <= 20));
-        let w = wrap(&"x".repeat(45), 20);
+        let w = wrap(&"x".repeat(45), 20, |_| 1.0);
         assert_eq!(w.len(), 3);
+        let w = wrap(&format!("  ab {} cd", "x".repeat(45)), 20, |_| 1.0);
+        let x = "x".repeat(18);
+        assert_eq!(
+            w,
+            [
+                "  ab",
+                &format!("  {x}"),
+                &format!("  {x}"),
+                "  xxxxxxxxx cd"
+            ]
+        );
+        // The width of each character is asked for a few times at most, and an indent stays short.
+        let asked = std::cell::Cell::new(0);
+        let long = " ".repeat(5_000) + &"x".repeat(100_000);
+        let w = wrap(&long, 20, |_| {
+            asked.set(asked.get() + 1);
+            1.0
+        });
+        assert!(asked.get() <= 200_000, "{}", asked.get());
+        // At most half of a line is its indent.
+        assert!(w.iter().map(String::len).sum::<usize>() <= 200_000);
+    }
+
+    /// The text of a certificate of one line, `Han` letters written as they are and the rest as
+    /// its codes, and whether it has the note on letters shown as `?`.
+    fn drawn(n: usize, size: usize) -> (usize, usize, bool) {
+        let han: Vec<char> = ('\u{4E00}'..).take(n).collect();
+        let letter = |c: &char| letters::unproven(*c, letters::ALL_REGIONS, size);
+        let book = LetterBook::new(han.iter().map(letter));
+        // Each letter twice: a letter has one place, and one that has none is `?` both times.
+        let text: String = han.iter().chain(&han).collect();
+        let c = finish(vec![Line::Text(text)], "SignPDF", &book, LetterForms::Sc);
+        assert!(c.missing.is_empty());
+        let doc = lopdf::Document::load_mem(&c.pdf).unwrap();
+        let pages = doc.get_pages().into_values();
+        let content: Vec<u8> = pages
+            .flat_map(|p| doc.get_page_content(p).unwrap())
+            .collect();
+        let content = String::from_utf8_lossy(&content).into_owned();
+        let codes = content
+            .split('<')
+            .skip(1)
+            .map(|s| s.find('>').unwrap() / 2)
+            .sum();
+        let marks: usize = content
+            .split("Tj")
+            .filter_map(|s| s.rsplit_once('(')?.1.trim_end().strip_suffix(')'))
+            .filter(|s| s.chars().all(|c| c == '?'))
+            .map(str::len)
+            .sum();
+        (codes, marks, content.contains("could not be drawn"))
+    }
+
+    #[test]
+    fn a_letter_past_the_most_a_certificate_holds_is_a_question_mark_and_said() {
+        let most = letters::MAX_LETTERS;
+        assert_eq!(drawn(most, 1), (2 * most, 0, false));
+        assert_eq!(drawn(most + 1, 1), (2 * most, 2, true));
+        // The same for the bytes of the drawings: eight of 1 MiB.
+        assert_eq!(drawn(8, 1 << 20), (16, 0, false));
+        assert_eq!(drawn(9, 1 << 20), (16, 2, true));
     }
 
     #[test]

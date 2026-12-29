@@ -109,6 +109,12 @@ corpus/
                           date empty in the NDA ("Renewal date") and in the envelope of several
                           documents ("Date of the first audit"), and nothing fills it in;
                           tests/local_dates.rs checks the rules and their tampering
+  v21/
+    2026-12-27-2800f78/   text in every script of the letter set: the v20 documents in schema 21;
+                          Bob's notes have Polish, Greek, Cyrillic and Chinese words, and in the
+                          envelope of several documents his reference has Japanese and Korean names;
+                          his revisions embed those letters with their proofs;
+                          tests/unicode_text.rs checks the rules and their tampering
   newer/
     schema-v1000.pdf      a sound document whose envelope claims version 1000
 ```
@@ -177,7 +183,8 @@ it), and `SOURCE.txt` with the commit, toolchain and commands.
   and an optional payment that was not made (`tests/payments.rs`);
 - and, from v19, a signature for a group, an approval, and an approval for a group
   (`tests/approvals.rs`);
-- and, from v20, an optional date left empty (`tests/local_dates.rs`).
+- and, from v20, an optional date left empty (`tests/local_dates.rs`);
+- and, from v21, text in other scripts drawn with letters of the set (`tests/unicode_text.rs`).
 
 `newer/schema-v1000.pdf` is used by the FFI tests, the WASM tests and `web/verifier/versions.mjs`
 to check that a document from a newer build is refused with the "unsupported version" error

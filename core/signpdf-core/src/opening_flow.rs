@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::crypto::HostState;
+use crate::letters::typeset::letters_of_increment;
 use crate::oidc::Method;
 use crate::opening::{
     self as op, BindingReport, IdentityBinding, Intent, IntentAction, IntentAttachment,
@@ -448,10 +449,16 @@ pub(super) fn rebuild_check(
         .and_then(|gap| gap.checked_sub(2))
         .filter(|&n| pades::is_reserved_contents_hex_len(n))
         .ok_or(refused)?;
+    // The letters the revision holds, each proven to be the set's: the rebuild draws with them.
+    let book = if rec.letters.is_some() {
+        letters_of_increment(actual, base.len())
+    } else {
+        LetterBook::default()
+    };
     let room = matches!(env.policy.signature_timestamps, TimestampPolicy::Required);
     let rebuilt = pades::with_contents_hex_len(hex_len, || {
         pades::with_file_listing(listed, || {
-            rebuild(base, env, rec, entry, reason.clone(), files, room)
+            rebuild(base, env, rec, entry, reason.clone(), files, book, room)
         })
     })?;
     if same_outside_contents(base.len(), actual, &rebuilt, pades.byte_range) {
@@ -486,6 +493,7 @@ fn same_outside_contents(
 }
 
 /// Rebuild a signer revision from what it records (see [`signer_increment_check`]).
+#[allow(clippy::too_many_arguments)]
 fn rebuild(
     base: &[u8],
     env: &Envelope,
@@ -493,6 +501,7 @@ fn rebuild(
     entry: &AuditEntry,
     reason: Option<String>,
     files: &[AddedFile],
+    book: LetterBook,
     reserve_timestamp: bool,
 ) -> std::result::Result<Vec<u8>, String> {
     let base_env = read_envelope(base).map_err(|e| e.to_string())?;
@@ -511,6 +520,7 @@ fn rebuild(
         esign_consent: entry.esign_consent.clone(),
         initials: rec.initials.clone(),
         attestations: rec.attestations.clone(),
+        letter_forms: rec.letters,
         ..Default::default()
     };
     match &rec.drawing {
@@ -606,6 +616,7 @@ fn rebuild(
                 &proof,
                 None,
                 reserve_timestamp,
+                book,
                 &|_| {},
                 &|_| {},
             )
@@ -787,9 +798,36 @@ pub(super) fn check_opening(
     let exchange_bytes = op::from_b64url(&b.exchange)
         .filter(|x| op::b64url(x) == b.exchange)
         .ok_or_else(|| malformed("the binding's exchange is not base64url".into()))?;
-    let exchange =
-        OpeningExchange::from_bytes(&exchange_bytes).map_err(|e| malformed(e.to_string()))?;
     let (_kid, claims) = op::opening_manifest_decode(&b.manifest).map_err(malformed)?;
+    let exchange = OpeningExchange::from_bytes(&exchange_bytes).map_err(|e| {
+        // A word this build does not know, in a record the attestor of these terms signed for: a
+        // newer service wrote it, and this build cannot judge it. Without that signature the
+        // record is just not sound.
+        let newer = verify.and_then(|v| {
+            let word = OpeningExchange::unknown_via(&exchange_bytes)?;
+            let s = v.stamp.filter(|t| t.is_trusted());
+            let s = s.and_then(|t| unix_from_rfc3339(&t.time));
+            let signed = op::manifest_check(&b.manifest, v.trust, &terms.attestor, s).is_ok()
+                && claims.exchange_sha256 == sha256_hex(&exchange_bytes);
+            signed.then_some(word)
+        });
+        match newer {
+            Some(word) => OpeningFail(
+                m::ERR_UNSUPPORTED_VERSION,
+                format!("the '{word}' confirmation"),
+            ),
+            None => malformed(e.to_string()),
+        }
+    })?;
+    if op::VIAS
+        .iter()
+        .any(|(v, from)| *v == exchange.via && *from > i.env.schema_version)
+    {
+        return fail(
+            m::OPENING_MALFORMED,
+            "the exchange record's via is not one of the document's version",
+        );
+    }
     let public_sec1 = STANDARD
         .decode(i.public_key)
         .map_err(|_| malformed("the record's public key is not base64".into()))?;

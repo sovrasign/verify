@@ -213,6 +213,19 @@ impl FieldRules {
     }
 }
 
+/// A member that may be absent, but not `null`: a record says one thing in one way.
+fn present<'de, D, T>(d: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    use serde::de::Error;
+    let value = Option::<T>::deserialize(d)?;
+    value
+        .map(Some)
+        .ok_or_else(|| D::Error::custom("a record's 'letters' is null"))
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -557,6 +570,15 @@ pub struct SignatureRecord {
     /// moved to another signature. Absent when empty, and always before version 17.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attestations: Vec<String>,
+    /// From envelope schema version 21: how the revision draws text
+    /// ([`crate::letters::LetterForms`]). Present exactly when the revision signs or approves;
+    /// the verifier rebuilds the revision with it. Absent before version 21.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub letters: Option<crate::letters::LetterForms>,
 }
 
 /// Actions recorded in the append-only audit log.

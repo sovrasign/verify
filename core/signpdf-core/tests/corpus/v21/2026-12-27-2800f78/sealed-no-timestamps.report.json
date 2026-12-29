@@ -1,0 +1,600 @@
+{
+  "valid": true,
+  "integrity_ok": true,
+  "identities_trusted": true,
+  "original_len": 48716,
+  "document_sha256": "7ad899ec5755258f376ea944cb95896e3ff8afe16200d512a9fb740fb7018f89",
+  "complete": false,
+  "declined": false,
+  "audit_ok": true,
+  "order_ok": true,
+  "preparer": {
+    "index": 0,
+    "kind": "prepared",
+    "signer_id": "",
+    "actor_fingerprint": "531be66a0fd19d8e4dd18f52c575c656c5aab54262aaf0356d45359099b28c43",
+    "signed_at": "2026-12-27T08:30:36.88886Z",
+    "time_source": "device",
+    "token_issued_at": "2026-12-27T08:30:31Z",
+    "valid": true,
+    "detail": "preparer signature valid; identity verified as alice@example.com via https://issuer.test",
+    "idp_email": "alice@example.com",
+    "idp_issuer": "https://issuer.test",
+    "level": "L2",
+    "basis": [
+      {
+        "method": "account",
+        "issuer": "https://issuer.test"
+      }
+    ],
+    "identity_trust": "insecure-dev",
+    "signature_code": "531be66a"
+  },
+  "signatures": [
+    {
+      "index": 1,
+      "kind": "signed",
+      "signer_id": "s1",
+      "group": "Example legal team",
+      "actor_fingerprint": "e14fe72a24e63b606853a59c0399074582f97e5a24a842e082b7003cc19a9d80",
+      "signed_at": "2026-12-27T08:30:36Z",
+      "time_source": "device",
+      "token_issued_at": "2026-12-27T08:30:31Z",
+      "valid": true,
+      "detail": "PAdES signature valid; identity verified as alice@example.com via https://issuer.test",
+      "idp_email": "alice@example.com",
+      "idp_issuer": "https://issuer.test",
+      "level": "L2",
+      "basis": [
+        {
+          "method": "account",
+          "issuer": "https://issuer.test"
+        }
+      ],
+      "identity_trust": "insecure-dev",
+      "signature_code": "e14fe72a",
+      "binding": {
+        "mode": "document"
+      }
+    }
+  ],
+  "messages": [],
+  "warnings": [
+    "INSECURE: this verification trusts the bundled dev identity provider; never use this setting for real documents"
+  ],
+  "findings": [
+    {
+      "code": "insecure_dev_trust",
+      "severity": "warning",
+      "text": "INSECURE: this verification trusts the bundled dev identity provider; never use this setting for real documents"
+    }
+  ],
+  "service_link": "https://sign.example.com/envelopes/demo-nda",
+  "document_timestamps": [
+    {
+      "index": 1,
+      "after_revision": 1,
+      "covered_len": 48716,
+      "added_validation_data": false,
+      "valid": true,
+      "timestamp": {
+        "kind": "document",
+        "time": "2026-12-27T08:30:37Z",
+        "verified": true,
+        "signature_valid": true,
+        "trusted": false,
+        "tsa_name": "SignPDF Demo TSA",
+        "serial": "2a",
+        "detail": "TSA certificate does not chain to a trusted timestamp anchor"
+      }
+    }
+  ],
+  "pades_level": "B-B",
+  "algorithm_policy": {
+    "version": 1,
+    "source": "builtin"
+  },
+  "form": {
+    "hidden": [],
+    "prefilled": []
+  },
+  "envelope": {
+    "schema_version": 21,
+    "envelope_id": "10e1b6bf542601669b2c0bd53ad532d4",
+    "title": "Mutual NDA",
+    "created_by": "alice@example.com",
+    "created_at": "2026-12-27T08:30:36.88886Z",
+    "created_by_pubkey": "BFxrywYCGSbHp2/jYffhQVAeON8/T61jgC9/rNJlmwN3As8vC/nRE3fVWgqEzVh3PCVdiYn6yUfIIpoaqLoSqaY=",
+    "created_by_id_token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImVzLXRlc3QtMSIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJzaWducGRmLWNsaS1kZXYiLCJlbWFpbCI6ImFsaWNlQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsImV4cCI6MTc5ODM2MzgzNiwiaWF0IjoxNzk4MzYwMjMxLCJpc3MiOiJodHRwczovL2lzc3Vlci50ZXN0IiwibmFtZSI6ImFsaWNlQGV4YW1wbGUuY29tIiwibm9uY2UiOiI5MmY0MDk1ZWI5MWI2Mjk3OTY3NDQwZDZiM2E2ZDcxMmIxMGFmOWJiMzU3NGJlYWY2ZGM4NzkzN2M5OWE5ODBiIiwic3ViIjoiZGV2fGFsaWNlQGV4YW1wbGUuY29tIn0.niCfekjAb7b0QWI6PTFTvSzbQsBRlQOTz9IARHI6YV_nkcJOiCSBdcZ68YMbNh74SozIkU1LxuVgrFfktrTowg",
+    "created_by_idp_jwk": "{\"kty\":\"EC\",\"kid\":\"es-test-1\",\"alg\":\"ES256\",\"crv\":\"P-256\",\"x\":\"9gimJxTxrvc7MlMN6NGNQox1cM-Dgf56TaKGqy-d2mI\",\"y\":\"YskwHiXXwJmsHA2c17OQmNtD3IM_FFdgovUzuEHwtno\"}",
+    "created_by_issuer": "https://issuer.test",
+    "created_by_email": "alice@example.com",
+    "created_by_audience": "signpdf-cli-dev",
+    "source_digest": "1c10adb524c6c3d5a5a8e86b5fe61ef13aab69ee1d7924c2571659655dfd5085",
+    "source_len": 607,
+    "signers": [
+      {
+        "id": "s1",
+        "name": "Example legal team",
+        "handle": "",
+        "role": "Disclosing Party",
+        "order": 1,
+        "status": "signed",
+        "identity_policy": {
+          "allowed_issuers": [
+            "https://issuer.test"
+          ],
+          "allowed_emails": [
+            "alice@example.com",
+            "amy@example.com"
+          ],
+          "min_level": "L1"
+        },
+        "public_key": "BJYgY5SrOcEZrZn87YfS+EUtTMxju9mBpdMb/kOBHPP3aCKI2nqePzgF/c2lia5cpnw0fdVyI+dRsEu5ZEQgA5g=",
+        "fingerprint": "e14fe72a24e63b606853a59c0399074582f97e5a24a842e082b7003cc19a9d80"
+      },
+      {
+        "id": "s2",
+        "name": "Bob Builder",
+        "handle": "bob@example.com",
+        "role": "Receiving Party",
+        "order": 2,
+        "status": "pending",
+        "identity_policy": {
+          "allowed_issuers": [
+            "https://issuer.test"
+          ],
+          "required_email": "bob@example.com",
+          "required_domain": "example.com",
+          "min_level": "L3",
+          "required_methods": [
+            "organization",
+            "phone"
+          ],
+          "phone_commitment": "YCaRwzraAfeGuhJOrGC94-TYYn4jun6TuMFnpqK7icc",
+          "phone_hint": "47"
+        }
+      }
+    ],
+    "fields": [
+      {
+        "id": "f1",
+        "field_type": "signature",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 120.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s1",
+        "required": true,
+        "name": "Alice's signature"
+      },
+      {
+        "id": "d1",
+        "field_type": "date",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 180.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s1",
+        "required": true,
+        "value": "2026-12-27",
+        "date_format": "DD/MM/YYYY",
+        "signing_date": true,
+        "name": "Date signed by Alice"
+      },
+      {
+        "id": "f2",
+        "field_type": "signature",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 260.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "name": "Bob's signature"
+      },
+      {
+        "id": "t2",
+        "field_type": "text",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 320.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "name": "Company name"
+      },
+      {
+        "id": "accept",
+        "field_type": "checkbox",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 380.0,
+          "w": 240.0,
+          "h": 16.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "label": "I have read and accept this NDA",
+        "name": "I have read and accept this NDA"
+      },
+      {
+        "id": "copy-email",
+        "field_type": "radio",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 430.0,
+          "w": 240.0,
+          "h": 16.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "label": "By email",
+        "group": "Send my copy"
+      },
+      {
+        "id": "copy-post",
+        "field_type": "radio",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 408.0,
+          "w": 240.0,
+          "h": 16.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "label": "By post",
+        "group": "Send my copy"
+      },
+      {
+        "id": "notes",
+        "field_type": "multiline",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 470.0,
+          "w": 240.0,
+          "h": 44.0
+        },
+        "assigned_signer": "s2",
+        "required": false,
+        "label": "Delivery notes",
+        "name": "Delivery notes"
+      },
+      {
+        "id": "format",
+        "field_type": "dropdown",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 530.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "label": "Copy format",
+        "options": [
+          "Paper",
+          "PDF"
+        ],
+        "name": "Copy format"
+      },
+      {
+        "id": "start",
+        "field_type": "date",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 590.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "label": "Start date",
+        "date_format": "MM/DD/YYYY",
+        "name": "Start date"
+      },
+      {
+        "id": "fee",
+        "field_type": "number",
+        "page": 0,
+        "rect": {
+          "x": 72.0,
+          "y": 650.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "label": "Annual fee",
+        "number_format": {
+          "decimals": 2,
+          "min": "0",
+          "max": "1000000",
+          "style": "1 234,5",
+          "currency": "EUR"
+        },
+        "name": "Annual fee",
+        "prefill": {
+          "value": "12500.00",
+          "signer_can_change": false
+        }
+      },
+      {
+        "id": "notice-email",
+        "field_type": "text",
+        "page": 0,
+        "rect": {
+          "x": 330.0,
+          "y": 320.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "label": "Notices to (email)",
+        "value_format": {
+          "kind": "email"
+        },
+        "length": {
+          "max": 80
+        },
+        "name": "Notices to (email)"
+      },
+      {
+        "id": "ein",
+        "field_type": "text",
+        "page": 0,
+        "rect": {
+          "x": 330.0,
+          "y": 380.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "label": "Employer ID (EIN)",
+        "value_format": {
+          "kind": "us_ein"
+        },
+        "name": "Employer ID (EIN)"
+      },
+      {
+        "id": "po",
+        "field_type": "text",
+        "page": 0,
+        "rect": {
+          "x": 330.0,
+          "y": 440.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "label": "Purchase order",
+        "value_format": {
+          "kind": "pattern",
+          "pattern": "PO-\\d{4}-\\d{3}"
+        },
+        "check_message": "Write the order number as PO-2026-123.",
+        "name": "Purchase order"
+      },
+      {
+        "id": "seats",
+        "field_type": "number",
+        "page": 0,
+        "rect": {
+          "x": 330.0,
+          "y": 500.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "label": "Seats",
+        "number_format": {
+          "decimals": 0,
+          "min": "1",
+          "max": "500"
+        },
+        "name": "Seats"
+      },
+      {
+        "id": "total",
+        "field_type": "formula",
+        "page": 0,
+        "rect": {
+          "x": 330.0,
+          "y": 560.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "label": "Total",
+        "number_format": {
+          "decimals": 2,
+          "style": "1 234,5",
+          "currency": "EUR"
+        },
+        "formula": {
+          "expr": "{seats} * {fee} + {format} + {Send my copy}",
+          "map": {
+            "Send my copy": {
+              "By email": "0",
+              "By post": "10"
+            },
+            "format": {
+              "PDF": "0",
+              "Paper": "25"
+            }
+          }
+        },
+        "name": "Total"
+      },
+      {
+        "id": "postal-address",
+        "field_type": "text",
+        "page": 0,
+        "rect": {
+          "x": 330.0,
+          "y": 620.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "label": "Postal address",
+        "name": "Postal address",
+        "condition": {
+          "match": "all",
+          "tests": [
+            {
+              "field": "Send my copy",
+              "test": "is",
+              "value": "By post"
+            }
+          ]
+        }
+      },
+      {
+        "id": "renewal",
+        "field_type": "date",
+        "page": 0,
+        "rect": {
+          "x": 330.0,
+          "y": 680.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": false,
+        "label": "Renewal date",
+        "name": "Renewal date"
+      },
+      {
+        "id": "deposit",
+        "field_type": "payment",
+        "page": 0,
+        "rect": {
+          "x": 330.0,
+          "y": 260.0,
+          "w": 220.0,
+          "h": 40.0
+        },
+        "assigned_signer": "s2",
+        "required": true,
+        "label": "Deposit",
+        "name": "Deposit",
+        "payment": {
+          "processor": "stripe",
+          "account": "acct_SignPDFdemo",
+          "payee": "Alice Example Ltd",
+          "payee_country": "IE",
+          "contact": "alice@example.com",
+          "currency": "EUR",
+          "lines": [
+            {
+              "label": "Deposit, 30% of the total",
+              "formula": {
+                "expr": "{total} * 0.3",
+                "map": {}
+              }
+            },
+            {
+              "label": "Early payment discount",
+              "amount": "-250.00"
+            }
+          ],
+          "max": 50000,
+          "timing": "completion",
+          "tax_included": true,
+          "balance": {
+            "label": "Balance on delivery",
+            "formula": {
+              "expr": "{total} * 0.7",
+              "map": {}
+            }
+          },
+          "refund_terms": "Refunded in full until work starts."
+        }
+      }
+    ],
+    "policy": {
+      "signing_order": "sequential",
+      "allowed_signature_types": [
+        "PAdES"
+      ],
+      "signature_timestamps": "none"
+    },
+    "signatures": [
+      {
+        "kind": "signed",
+        "signer_id": "s1",
+        "fingerprint": "e14fe72a24e63b606853a59c0399074582f97e5a24a842e082b7003cc19a9d80",
+        "public_key": "BJYgY5SrOcEZrZn87YfS+EUtTMxju9mBpdMb/kOBHPP3aCKI2nqePzgF/c2lia5cpnw0fdVyI+dRsEu5ZEQgA5g=",
+        "algorithm": "ECDSA_P256_SHA256",
+        "signed_at": "2026-12-27T08:30:36Z",
+        "doc_digest": "a6c487cce927ce87c240f9577f619100d6428ed7f0f33e91045266b52d0aa489",
+        "signed_prefix_len": 7585,
+        "signature": "MEYCIQDBfRm6cBIC7WxaVgRDAX902RbavJX16W1vxcfCiluWPAIhAOWiS+SyMN/W5vrS4CLnZ3JQXhk/WbOlNkAa8+lf9v4I",
+        "revision": 0,
+        "id_token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImVzLXRlc3QtMSIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJzaWducGRmLWNsaS1kZXYiLCJlbWFpbCI6ImFsaWNlQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsImV4cCI6MTc5ODM2MzgzNiwiaWF0IjoxNzk4MzYwMjMxLCJpc3MiOiJodHRwczovL2lzc3Vlci50ZXN0IiwibmFtZSI6ImFsaWNlQGV4YW1wbGUuY29tIiwibm9uY2UiOiJmYmY1ZWQ4MDFhNGE1MWFjYmI1OTUzZmVlNGRhYmMzMTc3NDdhNGNiMDgwNzYyYzg3MTlkOGExYmUwYzA1ZDQ4Iiwic3ViIjoiZGV2fGFsaWNlQGV4YW1wbGUuY29tIn0.sIQt3FNAptBn0lzaPHMesaMd655D9lPvCc_C70DgbSgqmjmiBZCJNQVYtZ9KuZI0kVd1V16mim5zABY2a_zCiw",
+        "idp_jwk": "{\"kty\":\"EC\",\"kid\":\"es-test-1\",\"alg\":\"ES256\",\"crv\":\"P-256\",\"x\":\"rdYa1LxfKipmRiOueCG3-vH-FoNY3jR30oVd1MNuHEM\",\"y\":\"P1gHJ4whvcH-q2i6K_LjOzzQ_sn3CkH6q2cf7dzZoUU\"}",
+        "idp_issuer": "https://issuer.test",
+        "idp_subject": "dev|alice@example.com",
+        "idp_email": "alice@example.com",
+        "idp_audience": "signpdf-cli-dev",
+        "letters": "sc"
+      }
+    ],
+    "audit_log": [
+      {
+        "seq": 0,
+        "action": "prepared",
+        "actor_fingerprint": "531be66a0fd19d8e4dd18f52c575c656c5aab54262aaf0356d45359099b28c43",
+        "actor_name": "alice@example.com",
+        "at": "2026-12-27T08:30:36.88886Z",
+        "details": "prepared 'Mutual NDA' for 2 signer(s); preparer verified as alice@example.com via https://issuer.test",
+        "prev_hash": "GENESIS",
+        "entry_hash": "7bc63cd84ff355c52ea6e7e62daa4703627d151fe5e7454140abd1fd3568c958",
+        "signature": "MEUCIQDoJo/5xQ+z8ZboM8Lj10mizxK8q/KI0aVq5B413BHXGgIgD8MgZhHGXLQk2wfIE2YQeHKE9Hk1Zpgx8AmyqhdHiZ8="
+      },
+      {
+        "seq": 1,
+        "action": "signed",
+        "actor_fingerprint": "e14fe72a24e63b606853a59c0399074582f97e5a24a842e082b7003cc19a9d80",
+        "actor_name": "alice@example.com",
+        "at": "2026-12-27T08:30:36Z",
+        "details": "alice@example.com signed (revision 0); verified as alice@example.com via https://issuer.test",
+        "prev_hash": "7bc63cd84ff355c52ea6e7e62daa4703627d151fe5e7454140abd1fd3568c958",
+        "entry_hash": "d6de8d6285725a898439235efbba4d0bc0d6369d5764dcb0d728e23c2a89dc53",
+        "signature": "MEYCIQCTXm6hBO9IM8XUkkaQS+EqefsxVYClT+prR2AOVxPfGgIhAIKJ6f6vmAo4diji9bGRqNfn6f5ldnP4QpMxUM+TjsDu"
+      }
+    ],
+    "service_link": "https://sign.example.com/envelopes/demo-nda",
+    "verify_at": "verify.example.com",
+    "initials_rule": "signer-v1",
+    "stamp": {
+      "word": "Example",
+      "color": "green"
+    }
+  }
+}

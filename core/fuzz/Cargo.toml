@@ -15,6 +15,8 @@ libfuzzer-sys = "0.4"
 # test-issuer: the prepare and sign targets mint ID tokens with the untrusted test issuer.
 signpdf-core = { path = "../signpdf-core", features = ["test-issuer"] }
 serde_json = "1"
+# The letters target reads the tests' sample of the letter set.
+miniz_oxide = "0.8"
 
 [workspace]
 
@@ -119,6 +121,13 @@ bench = false
 [[bin]]
 name = "payment"
 path = "fuzz_targets/payment.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "letters"
+path = "fuzz_targets/letters.rs"
 test = false
 doc = false
 bench = false

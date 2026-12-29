@@ -151,6 +151,7 @@ const TRUST_WHY = new Set([
   "unknown-key",
   "untrusted-audience",
   "no-trusted-time",
+  "no-trusted-time-unsigned",
   "outside-key-window",
   "distrusted-key",
   "algorithm-not-accepted",
@@ -249,6 +250,12 @@ export function approvals(report) {
 export const mixed = (report, key) => (approvals(report) ? `mix_${key}` : key);
 
 /**
+ * Whether nobody has signed or approved the copy a report is about. The file is the same whether its
+ * request is still open or has ended, so the page can't say which (bf-verify-ended-unsigned).
+ */
+export const unsigned = (report) => !!report.integrity_ok && !!report.preparer && !(report.signatures || []).some((s) => ["signed", "approved"].includes(s.kind));
+
+/**
  * The headline for a report: {kind: ok | warn | bad | info, title, line, links?}.
  *
  * A test document (the engine's `test: true`: signed in a test environment, never valid) says
@@ -260,7 +267,11 @@ export function verdict(report) {
     const intact = report.integrity_ok;
     return { kind: intact ? "warn" : "bad", title: t("v_test_title"), line: t(intact ? "v_test_line" : "v_test_changed_line") };
   }
-  if (report.valid)return { kind: "ok", title: t("v_valid_title"), line: t(mixed(report, "v_valid_line")) };
+  // Never "since it was signed", nor a timestamp the service will not add: it adds one once someone signed.
+  if (unsigned(report) && revisionStatus(report.preparer, report) !== "invalid") {
+    return { kind: "warn", title: t("v_unsigned_title"), line: t(report.declined ? "v_unsigned_declined_line" : "v_unsigned_line") };
+  }
+  if (report.valid) return { kind: "ok", title: t("v_valid_title"), line: t(mixed(report, "v_valid_line")) };
   if (report.trusted_time_pending) return { kind: "warn", title: t("v_pending_title"), line: t(mixed(report, "v_pending_line")) };
   if (report.integrity_ok) return { kind: "warn", title: t("v_intact_title"), line: t(mixed(report, "v_intact_line")) };
   return { kind: "bad", title: t("v_bad_title"), line: t("v_bad_line") };
@@ -396,6 +407,15 @@ function deletionVerdict(result) {
   }
 }
 
+/**
+ * The engine's own words for what failed. An identity that only waits for a trusted timestamp has not
+ * failed: the headline and that person's row say it.
+ */
+export function failures(report) {
+  const waits = (report.findings || []).filter((f) => ["identity_no_trusted_time", "trusted_time_pending"].includes(f.code)).map((f) => f.text);
+  return (report.messages || []).filter((m) => !waits.includes(m));
+}
+
 /** The envelope's state in one line. */
 export function statusLine(report) {
   const env = report.envelope || {};
@@ -424,7 +444,7 @@ export function revisions(report) {
 export function documentTimeLine(report) {
   const all = revisions(report);
   const last = all[all.length - 1];
-  if (!last) return null;
+  if (!last || unsigned(report)) return null;
   const device = all.some((s) => s.time_source !== "tsa");
   if (last.existed_before) {
     const e = last.existed_before;
@@ -449,23 +469,23 @@ function verifiedEmail(s) {
 }
 
 // Identity reasons that only say this verifier's trust list does not hold the provider, its key
-// or the app the sign-in was made for: the signature may well be sound, but this page cannot
-// confirm who made it.
-const UNLISTED = new Set(["unknown-issuer", "unknown-key", "untrusted-audience"]);
+// or the app the sign-in was made for, or that no trusted timestamp covers the signature yet: the
+// signature may well be sound, but this page cannot confirm who made it.
+const UNCONFIRMED = new Set(["unknown-issuer", "unknown-key", "untrusted-audience", "no-trusted-time"]);
 
 /**
  * A revision's result: "valid"; "unconfirmed" when the document is intact and the only thing
- * wrong with this signature is a provider or key outside this verifier's trust list (amber, never
- * red); "invalid" for anything else, such as a broken signature or a wrong signer.
+ * wrong with this signature is a provider or key outside this verifier's trust list, or a missing
+ * trusted timestamp (amber, never red); "invalid" for anything else, such as a broken signature or a wrong signer.
  */
 export function revisionStatus(s, report) {
   if (s.valid) return "valid";
-  if (!report.integrity_ok || !UNLISTED.has(s.identity_trust)) return "invalid";
+  if (!report.integrity_ok || !UNCONFIRMED.has(s.identity_trust)) return "invalid";
   const mine = (report.findings || []).filter(
     (f) => f.revision === s.index || (s.signer_id && f.signer === s.signer_id),
   );
-  const unlisted = (f) => /^identity_(unknown_issuer|unknown_key|untrusted_audience)$/.test(f.code || "");
-  return mine.length && mine.every(unlisted) ? "unconfirmed" : "invalid";
+  const unconfirmed = (f) => /^identity_(unknown_issuer|unknown_key|untrusted_audience|no_trusted_time)$/.test(f.code || "");
+  return mine.length && mine.every(unconfirmed) ? "unconfirmed" : "invalid";
 }
 
 /** The tag for a status: {text, kind}. */
@@ -497,11 +517,12 @@ function statedMethod(s, trust) {
  * {role, who, label, email, valid, tags: [{text, kind}], method, identity: [lines], why, time,
  *  bounds, consent, code, detail}. `who` is the verified email (or "Unverified identity"); `label`
  * is the sender's unverified name for the slot (or their own), in words, or "". Who prepared a form
- * from a public link of ours published it: they sent it to nobody.
+ * from a public link of ours published it: they sent it to nobody. A form's first signer has no
+ * `label`: their slot's name is the form's own placeholder.
  */
 export function revisionView(s, report, trust, pageHost = "") {
   const env = report.envelope || {};
-  const slot = (env.signers || []).find((x) => x.id === s.signer_id);
+  const slot = slotNamed(report, publicFormView(report, trust, pageHost), s.signer_id);
   const preparer = s.kind === "prepared";
   const published = preparer && publicFormView(report, trust, pageHost) !== null;
   const act = published ? "published" : preparer ? "sent" : actOf(s);
@@ -540,7 +561,7 @@ export function revisionView(s, report, trust, pageHost = "") {
       : [];
   const method =
     [...new Set((s.basis || []).map((b) => methodText(b, trust)).filter(Boolean))].join(", ") || statedMethod(s, trust);
-  const why = s.identity_trust && s.identity_trust !== "trusted" ? trustWhy(s.identity_trust) : "";
+  const why = s.identity_trust && s.identity_trust !== "trusted" ? trustWhy(s.identity_trust === "no-trusted-time" && unsigned(report) ? "no-trusted-time-unsigned" : s.identity_trust) : "";
 
   // Time.
   let time;
@@ -621,12 +642,14 @@ export function revisionCard(view) {
 const PUBLIC_FORM = /^https:\/\/([^/?#]+)\/about-public-links#[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.[1-9]\d*$/;
 
 /**
- * A form from a public link of ours (Run 75): {title, note, lines}, or null for any other document, and
+ * A form from a public link of ours (Run 75): {title, note, lines, page, first}, or null for any other document, and
  * for one the check found something wrong with. The file's address is only what its preparer says,
  * so it counts when our own identity service confirmed who prepared the file and the address is ours:
  * that service's host, or this page's (`pageHost`) or one beside it (app.x and sign.x). The words
  * say "the sender states", and never the link's name, which the file doesn't hold. `note`: the form
- * has a closing date and nothing trusted shows that this copy was signed before it, or "".
+ * has a closing date and nothing trusted shows that this copy was signed before it, or "". `page`: the
+ * form's address without its "#...", for the engine's certificate. `first`: the slot nobody was named
+ * for in advance, or "" when the engine did not find exactly one.
  */
 export function publicFormView(report, trust, pageHost = "") {
   const host = PUBLIC_FORM.exec(report.service_link || "")?.[1];
@@ -638,6 +661,8 @@ export function publicFormView(report, trust, pageHost = "") {
     title: t("public_form_title"),
     note: closingNote(report),
     lines: [t("public_form_what"), t("public_form_proves"), t("public_form_copy", { sha256: report.document_sha256 })],
+    page: report.service_link.split("#")[0],
+    first: firstSigner(report),
   };
 }
 
@@ -651,6 +676,82 @@ function closingNote(report) {
 
 const OPEN_SLOT = /does not pin an email, domain, tenant or subject/;
 
+/** The engine's findings about what the page does not show as signed: said in the reader's language. */
+const NOT_SHOWN = { letters_not_shown: "found_letters", value_not_shown_whole: "found_text", identity_not_shown_whole: "found_address" };
+
+/**
+ * The engine's warnings, with those of NOT_SHOWN as one line of this page's own per kind: the engine
+ * says one per field, in English. The fields are named after it, by the names in the document.
+ */
+function inWords(report) {
+  const said = new Map();
+  const out = [];
+  for (const text of report.warnings || []) {
+    const key = NOT_SHOWN[(report.findings || []).find((f) => f.text === text)?.code];
+    if (!key) out.push(text);
+    else if (said.has(key)) said.get(key).push(text);
+    else {
+      said.set(key, [text]);
+      out.push({ key });
+    }
+  }
+  return out.map((w) => {
+    if (typeof w === "string") return w;
+    const about = (report.envelope?.fields || []).filter((f) => said.get(w.key).some((text) => text.includes(`: field ${f.id} (`)));
+    const names = [...new Set(about.map((f) => (f.name || f.label || "").trim()).filter(Boolean))];
+    return names.length ? `${t(w.key)} ${t("found_fields", { names: nameList(names) })}` : t(w.key);
+  });
+}
+
+/** The one slot the engine found open to anyone, when it signs first; else "". */
+function firstSigner(report) {
+  const open = (report.findings || []).filter((f) => f.code === "slot_policy_weak" && OPEN_SLOT.test(f.text));
+  const slots = report.envelope?.signers || [];
+  const slot = open.length === 1 ? slots.find((x) => x.id === open[0].signer) : null;
+  return slot && slots.every((x) => x.id === slot.id || x.order > slot.order) ? slot.id : "";
+}
+
+/** The slot `id`. A form's first signer was named by nobody: "Submitter", the placeholder, is left out. */
+function slotNamed(report, form, id) {
+  const slot = (report.envelope?.signers || []).find((x) => x.id === id);
+  return slot && form?.first === slot.id ? { ...slot, name: "" } : slot;
+}
+
+/**
+ * What the people who signed after a form's first signer filled in: Map(slot id -> [field names]), in
+ * the document's order. The same rules as the engine's certificate (signpdf public_form.rs): not what
+ * the first signer could read (a value the sender filled in, left as it was), nor the signer's own
+ * name or address, nor what signing itself puts there (a signature, the date signed).
+ */
+function filledAfter(report, form) {
+  const out = new Map();
+  const env = report.envelope || {};
+  const signed = (report.signatures || []).filter((s) => s.kind === "signed");
+  const from = form?.first ? signed.findIndex((s) => s.signer_id === form.first) : -1;
+  if (from < 0) return out;
+  const words = (x) => String(x || "").trim().split(/\s+/).join(" ").toLowerCase();
+  const kept = new Set((report.form?.prefilled || []).filter((p) => !p.changed).map((p) => p.field));
+  for (const s of signed.slice(from + 1)) {
+    const slot = (env.signers || []).find((x) => x.id === s.signer_id);
+    const names = new Set();
+    for (const f of env.fields || []) {
+      if (f.assigned_signer !== s.signer_id || !filledIn(f) || kept.has(f.id)) continue;
+      if (f.field_type === "text" && [words(slot?.name), words(s.idp_email)].includes(words(f.value))) continue;
+      const radio = f.field_type === "radio";
+      names.add((radio && f.group) || f.name || (!radio && f.label?.trim() ? f.label : "") || f.group || f.id);
+    }
+    if (names.size) out.set(s.signer_id, [...names]);
+  }
+  return out;
+}
+
+/** The signer gave this field its content. */
+function filledIn(f) {
+  if (["checkbox", "radio"].includes(f.field_type)) return f.value === "true";
+  if (f.field_type === "date") return !f.signing_date && !!f.value;
+  return ["text", "multiline", "number", "dropdown"].includes(f.field_type) && !!f.value;
+}
+
 /**
  * The engine's warnings to show beside `form` (publicFormView, or null). A form from a public link
  * leaves its first signer open on purpose, and its card says so in the reader's language: the
@@ -658,7 +759,7 @@ const OPEN_SLOT = /does not pin an email, domain, tenant or subject/;
  * so does every one of these when more than one slot is open. The raw report keeps them all.
  */
 export function shownWarnings(report, form) {
-  const all = report.warnings || [];
+  const all = inWords(report);
   if (!form || all.filter((w) => OPEN_SLOT.test(w)).length !== 1) return all;
   return all.filter((w) => !OPEN_SLOT.test(w));
 }
@@ -713,7 +814,7 @@ export function factsView(report) {
   const intact = !!report.integrity_ok;
   facts.push(
     intact
-      ? { kind: "ok", label: t("fact_document"), value: t(mixed(report, "fact_unchanged")), sub: "" }
+      ? { kind: "ok", label: t("fact_document"), value: t(unsigned(report) ? "fact_unchanged_unsigned" : mixed(report, "fact_unchanged")), sub: "" }
       : { kind: "bad", label: t("fact_document"), value: t("fact_changed"), sub: t("fact_changed_sub") },
   );
   const slots = ((report.envelope || {}).signers || []).length;
@@ -731,6 +832,7 @@ export function factsView(report) {
     facts.push({ kind: "help", label: t("fact_todo"), value: t("fact_todo_main"), sub: t("fact_todo_sub") });
     return facts;
   }
+  if (unsigned(report)) return facts;
   const last = all[all.length - 1];
   const e = last?.existed_before;
   facts.push(
@@ -822,12 +924,13 @@ function momentText(at) {
  * The payee, the labels and the terms are the sender's words. The person is named as in the signers
  * table: by the slot's name only when the address under it is verified.
  */
-export function paymentsView(report, trust) {
+export function paymentsView(report, trust, pageHost = "") {
   if (!report.integrity_ok) return [];
+  const form = publicFormView(report, trust, pageHost);
   return (report.payments || []).map((p) => {
     const money = (amount) => `${p.currency} ${amount}`;
     const said = {
-      who: payerName(p.signer, report),
+      who: payerName(p.signer, report, form),
       total: money(p.total),
       payee: `${p.payee} (${p.payee_country})`,
     };
@@ -858,10 +961,10 @@ export function paymentsView(report, trust) {
 }
 
 /** Who a payment's signer is: the slot's name or the address, once the address is verified. */
-function payerName(signer, report) {
+function payerName(signer, report, form) {
   const s = (report.signatures || []).find((x) => x.signer_id === signer && x.kind === "signed");
   const email = s ? verifiedEmail(s) : "";
-  const name = ((report.envelope || {}).signers || []).find((x) => x.id === signer)?.name || "";
+  const name = slotNamed(report, form, signer)?.name || "";
   if (!email) return t("who_unverified");
   return name && !name.includes("@") ? name : email;
 }
@@ -870,15 +973,18 @@ function payerName(signer, report) {
  * The signers table: one row per person, in signing order. The sender who also signed is one row
  * ("Sent, then signed"), matched by the address the engine verified. The name comes first only when
  * the address under it is verified; where it came from stays in the technical details.
- * [{name, who, did, method, valid, alerts}]
+ * `filled`: on a public form, what this person filled in after the first signer signed, or "".
+ * [{name, who, did, filled, method, valid, alerts}]
  */
 export function signerRows(report, trust, pageHost = "") {
   const rows = [];
-  const first = publicFormView(report, trust, pageHost) ? "published" : "sent";
+  const form = publicFormView(report, trust, pageHost);
+  const first = form ? "published" : "sent";
+  const later = new Map([...filledAfter(report, form)].map(([id, names]) => [verifiedEmail(report.signatures.find((s) => s.signer_id === id)), names]));
   for (const s of revisions(report)) {
     const v = revisionView(s, report, trust, pageHost);
     const env = report.envelope || {};
-    const slot = (env.signers || []).find((x) => x.id === s.signer_id);
+    const slot = slotNamed(report, form, s.signer_id);
     // A name that carries an address could pass for a verified one: such a name is left out.
     const typed = (s.kind === "prepared" ? env.created_by : slot?.name) || "";
     // A signing group's name is not the person's: it stands on a line of its own.
@@ -899,7 +1005,8 @@ export function signerRows(report, trust, pageHost = "") {
     }
     rows.push({ email: v.email, name: v.email && given && given !== v.email ? given : "", who: v.who, group, did, method: v.method, valid: v.valid, status: v.status, alerts });
   }
-  return rows.map((r) => ({ ...r, did: t(`did_${r.did}`) }));
+  const filled = (email) => (email && later.has(email) ? t("filled_after", { names: later.get(email).join(", ") }) : "");
+  return rows.map((r) => ({ ...r, did: t(`did_${r.did}`), filled: filled(r.email) }));
 }
 
 const RANK = { valid: 0, unconfirmed: 1, invalid: 2 };

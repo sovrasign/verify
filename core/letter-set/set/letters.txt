@@ -1,0 +1,15 @@
+signpdf-letters-v1: 44661 letters, 61509 drawings, 4034 groups, 55962098 bytes of drawings, the largest 6058
+entries in the largest group: 50
+ASCII: 95 letters, ink from -241 to 766, 78 out at the left, 43 at the right
+Latin: 607 letters, ink from -273 to 1059, 112 out at the left, 109 at the right
+Greek, Cyrillic: 415 letters, ink from -250 to 1033, 86 out at the left, 30 at the right
+Latin Extended Additional: 256 letters, ink from -273 to 1067, 53 out at the left, 56 at the right
+Greek Extended: 213 letters, ink from -240 to 938, 83 out at the left, 0 at the right
+Symbols: 577 letters, ink from -389 to 907, 191 out at the left, 190 at the right
+CJK symbols, kana: 928 letters, ink from -242 to 890, 0 out at the left, 1 at the right
+Han: 27558 letters, ink from -103 to 863, 0 out at the left, 9 at the right
+Hangul: 11172 letters, ink from -107 to 842, 0 out at the left, 0 at the right
+Han compatibility: 12 letters, ink from -88 to 853, 0 out at the left, 0 at the right
+Width forms: 224 letters, ink from -281 to 939, 0 out at the left, 0 at the right
+Han extensions: 2310 letters, ink from -98 to 858, 0 out at the left, 0 at the right
+letters-b30fba7eaf2e8cd7.bin: 53706752 bytes, 1639 blocks (common 183, sc 365, tc 371, jp 360, kr 360), sha256 b30fba7eaf2e8cd7f73cfd305bca0749ba0d6d59c28515b83fab1f420e1953b5

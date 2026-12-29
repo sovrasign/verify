@@ -117,6 +117,7 @@ pub fn decode_envelope(bytes: &[u8]) -> Result<Envelope> {
             refuse_phone_terms(&env)?;
             refuse_payment_terms(&env)?;
             refuse_approval_terms(bytes, &env)?;
+            refuse_record_letters(&env)?;
             Ok(env)
         }),
     }
@@ -125,6 +126,7 @@ pub fn decode_envelope(bytes: &[u8]) -> Result<Envelope> {
 /// Decode an envelope of supported version `version` with that version's decoder.
 fn decode_supported(version: u64, bytes: &[u8]) -> Result<Envelope> {
     const OPTIONAL_DATES: u64 = OPTIONAL_DATES_FROM as u64;
+    const UNICODE_TEXT: u64 = UNICODE_TEXT_FROM as u64;
     match version {
         3 => v3::decode(bytes),
         4 => v4::decode(bytes),
@@ -144,6 +146,7 @@ fn decode_supported(version: u64, bytes: &[u8]) -> Result<Envelope> {
         18 => v18::decode(bytes),
         19 => v19::decode(bytes),
         OPTIONAL_DATES => optional_dates::decode(bytes),
+        UNICODE_TEXT => unicode_text::decode(bytes),
         // `support` and this table must list the same versions.
         v => Err(SignPdfError::Workflow(format!(
             "internal error: no decoder for supported envelope schema version {v}"
@@ -219,6 +222,7 @@ pub fn encode_envelope(env: &Envelope) -> Result<Vec<u8>> {
             env.schema_version
         )));
     }
+    refuse_record_letters(env)?;
     match env.schema_version {
         3 => v3::encode(env),
         4 => v4::encode(env),
@@ -238,6 +242,7 @@ pub fn encode_envelope(env: &Envelope) -> Result<Vec<u8>> {
         18 => v18::encode(env),
         19 => v19::encode(env),
         OPTIONAL_DATES_FROM => optional_dates::encode(env),
+        UNICODE_TEXT_FROM => unicode_text::encode(env),
         v if support(u64::from(v)) == VersionSupport::Newer => {
             Err(newer_version_error(u64::from(v)))
         }
@@ -701,6 +706,49 @@ mod optional_dates {
 
     pub(super) fn encode(env: &Envelope) -> Result<Vec<u8>> {
         encode_with_initials_rule(env, OPTIONAL_DATES_FROM)
+    }
+}
+
+/// The first envelope schema version whose signers' revisions draw the letters the standard font
+/// lacks ([`crate::letters`]).
+pub const UNICODE_TEXT_FROM: u32 = 21;
+
+/// Version [`UNICODE_TEXT_FROM`]: the JSON of version 20 and one more member of a signature record,
+/// `letters` ([`crate::letters::LetterForms`]). Text is drawn composed (NFC), and with the letter
+/// set where the standard font lacks a letter; a text the signer types is refused when its field
+/// does not show it whole.
+mod unicode_text {
+    use super::*;
+
+    pub(super) fn decode(bytes: &[u8]) -> Result<Envelope> {
+        let value = levels_json(bytes, UNICODE_TEXT_FROM)?;
+        decode_with_initials_rule(value, UNICODE_TEXT_FROM)
+    }
+
+    pub(super) fn encode(env: &Envelope) -> Result<Vec<u8>> {
+        encode_with_initials_rule(env, UNICODE_TEXT_FROM)
+    }
+}
+
+/// From version 21 a record that signs or approves names its letters, and a decline does not;
+/// before, no record does. Neither read nor written otherwise.
+fn refuse_record_letters(env: &Envelope) -> Result<()> {
+    let has = env.schema_version >= UNICODE_TEXT_FROM;
+    let wrong =
+        |r: &&crate::model::SignatureRecord| r.letters.is_some() != (has && r.kind.completes());
+    match env.signatures.iter().find(wrong) {
+        None => Ok(()),
+        Some(r) => Err(invalid(
+            env.schema_version,
+            match r.letters {
+                Some(_) if !has => {
+                    "a signature record names its 'letters', which only version 21 and later have"
+                }
+                Some(_) => "a record that declines names its 'letters'",
+                None => "a signature record does not name its 'letters'",
+            }
+            .into(),
+        )),
     }
 }
 

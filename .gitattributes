@@ -9,3 +9,8 @@
 core/supply-chain/** text eol=lf
 # Fuzz inputs that found a bug are replayed byte for byte.
 core/fuzz/regressions/** binary
+# The letter set: the tool's output is compared byte for byte, and its licence texts go into it.
+core/letter-set/licenses/** text eol=lf
+core/letter-set/set/** text eol=lf
+core/signpdf-core/src/letters/table.rs text eol=lf
+core/signpdf-core/tests/letters/** binary

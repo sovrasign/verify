@@ -523,3 +523,26 @@ fn the_certificate_bounds_device_times_by_the_completion_timestamp() {
     assert!(contains(&cert, "confirmed"));
     assert!(!contains(&cert, "NOT YET VERIFIED"));
 }
+
+#[test]
+fn the_certificate_of_a_copy_nobody_signed_says_so() {
+    let tsa = TestTsa::new();
+    let trust = requiring_time(&tsa);
+    let copy = prepared(TimestampPolicy::Optional);
+    let report = verify(&copy, &trust).unwrap();
+    assert_pending(&report);
+    assert!(report.unsigned());
+    let cert = signpdf_core::completion_certificate(&copy, &trust).unwrap();
+    assert!(contains(&cert, "NOT SIGNED - intact"));
+    assert!(contains(&cert, "Status: no signatures in this copy"));
+    for wrong in ["NOT YET VERIFIED", "in progress"] {
+        assert!(!contains(&cert, wrong), "{wrong}");
+    }
+
+    // One of two signed: the envelope is in progress, as before.
+    let open = signed_by(&copy, "alice@example.com", None);
+    assert!(!verify(&open, &trust).unwrap().unsigned());
+    let cert = signpdf_core::completion_certificate(&open, &trust).unwrap();
+    assert!(contains(&cert, "NOT YET VERIFIED"));
+    assert!(contains(&cert, "in progress - signatures outstanding"));
+}
