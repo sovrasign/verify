@@ -2,7 +2,7 @@
 # (LICENSES/MIT.txt, LICENSES/Apache-2.0.txt; also LICENSE-MIT, LICENSE-APACHE) unless a later
 # annotation below says otherwise, since of several matching annotations the last one applies: the
 # format specification is CC BY 4.0, and the test vectors and corpora are CC0, so anyone can copy
-# them into their own tests.
+# them into their own tests. The letter drawings are OFL-1.1, like the fonts they are made from.
 version = 1
 
 [[annotations]]
@@ -37,3 +37,11 @@ path = ["CODE_OF_CONDUCT.md"]
 precedence = "override"
 SPDX-FileCopyrightText = "Organization for Ethical Source and the Contributor Covenant contributors"
 SPDX-License-Identifier = "CC-BY-4.0"
+
+# Letter drawings made from Noto Sans and Noto Sans CJK (core/letter-set/fonts.md), and the fonts'
+# own notices and licence texts.
+[[annotations]]
+path = ["core/signpdf-core/tests/letters/**", "core/letter-set/licenses/**"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)", "2014-2021 Adobe (http://www.adobe.com/)"]
+SPDX-License-Identifier = "OFL-1.1"

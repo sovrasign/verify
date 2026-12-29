@@ -701,6 +701,38 @@ fn the_newest_version_has_an_optional_date_left_empty_in_the_corpus() {
     );
 }
 
+/// Letters outside the standard font: the newest corpus has a valid document whose page is drawn
+/// with letters of the set.
+#[test]
+fn the_newest_version_has_text_in_other_scripts_in_the_corpus() {
+    let mut seen = 0;
+    for set in fixture_sets()
+        .into_iter()
+        .filter(|s| s.version == SCHEMA_VERSION && s.version >= schema::UNICODE_TEXT_FROM)
+    {
+        let trust = set.trust();
+        for pdf_path in set.pdfs() {
+            let pdf = std::fs::read(&pdf_path).unwrap();
+            let report = verify(&pdf, &trust).unwrap();
+            let other_script = report.envelope.iter().flat_map(|e| &e.fields).any(|f| {
+                let value = f.value.as_deref().unwrap_or_default();
+                value.chars().any(|c| c >= '\u{0370}')
+            });
+            let letters = pdf.windows(12).any(|w| w == b"/SPDF_Letter");
+            let shown = report
+                .findings
+                .iter()
+                .all(|f| f.code != "letters_not_shown");
+            seen += usize::from(report.valid && other_script && letters && shown);
+        }
+    }
+    assert!(
+        seen > 0,
+        "the v{SCHEMA_VERSION} corpus has no text in another script: add a fixture set from a \
+         commit whose demo writes one (scripts/make-schema-corpus.sh with LETTERS)"
+    );
+}
+
 /// Version 10's `stamp`: the newest corpus has a valid document whose preparer chose a word and
 /// a green box, drawn as such, and one without a choice, drawn with the legacy word on yellow.
 #[test]

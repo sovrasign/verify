@@ -95,6 +95,12 @@ pub const SIGNPDF_ERR_UNSUPPORTED_VERSION: c_int = 16;
 /// `signpdf_core::MAX_ENVELOPE_BYTES`). Nothing was combined or prepared. Tell the user to remove
 /// a document or make one smaller.
 pub const SIGNPDF_ERR_TOO_LARGE: c_int = 17;
+/// Signing draws letters outside the standard font (envelope schema version 21) and the request
+/// brings no drawing for some of them. Nothing was signed. The host says so, or signs with
+/// `letter_forms` `plain`, which draws `?` in their place. The message does not name the drawings:
+/// they tell some of the letters typed. (A Rust host reads them from
+/// `signpdf_core::SignPdfError::LettersNeeded`.)
+pub const SIGNPDF_ERR_LETTERS_NEEDED: c_int = 18;
 
 /// An owned byte buffer handed across the FFI boundary.
 ///
@@ -192,8 +198,11 @@ fn engine_err(e: SignPdfError) -> (c_int, String) {
         | SignPdfError::Serde(_) => SIGNPDF_ERR_DOCUMENT,
         SignPdfError::Timestamp(_) => SIGNPDF_ERR_TIMESTAMP,
         SignPdfError::Crypto(_) | SignPdfError::Keystore(_) => SIGNPDF_ERR_CRYPTO,
-        SignPdfError::UnsupportedSchemaVersion { .. } => SIGNPDF_ERR_UNSUPPORTED_VERSION,
+        SignPdfError::UnsupportedSchemaVersion { .. } | SignPdfError::NewerWord(_) => {
+            SIGNPDF_ERR_UNSUPPORTED_VERSION
+        }
         SignPdfError::TooLarge(_) => SIGNPDF_ERR_TOO_LARGE,
+        SignPdfError::LettersNeeded(_) => SIGNPDF_ERR_LETTERS_NEEDED,
         SignPdfError::Io(_) => SIGNPDF_ERR_ENGINE,
     };
     (code, e.to_string())

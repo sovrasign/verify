@@ -145,7 +145,8 @@ headline `valid = integrity_ok && identities_trusted`.
      each field value from the envelope, and the signature box from the *verified* identity (email,
      key code, signing time, provider), and compares the content streams byte for byte. An
      annotation may carry only the entries the engine writes: no action, no transform, no
-     filter, and no font but the standard one. A signature without a box draws nothing. The
+     filter, and no font but the standard one and, from schema version 21, the revision's own
+     letter fonts (`letters`, `spec/envelope-format.md` §4.13). A signature without a box draws nothing. The
      signer's drawing in the left part of the box is held to the ink rule: **pen strokes or
      filled paths, nothing else** (`ink::is_ink`, `ink::is_filled_paths`). Strokes are `m`/`l`
      polylines stroked with the engine's pen; a typed signature is closed `m`/`l`/`c` paths filled
@@ -843,6 +844,7 @@ finding codes a verifier must give it (`core/signpdf-core/tests/attack/`, checke
 | What is signed differs from what the signer reviewed (a value, a file, the action, the place of a value) | the intent digest is rebuilt from the document and must equal the manifest's | `opening_binding::check_14_a_changed_value_fails_the_intent`, `…check_14_the_same_value_at_another_place_fails`, `…check_12_a_manifest_for_another_action_fails` |
 | Anything added to a signer's revision beyond what the engine writes (schema 14, both modes) | the revision is rebuilt and compared byte for byte outside `/Contents` | `opening_binding::check_14_an_increment_outside_the_closed_set_fails_in_both_modes` |
 | The right email on another account (a recycled or re-registered address) | the slot's `pin` (`iss`, `sub`) decides in both modes | `opening_binding::check_10_the_pin_decides_in_both_modes` |
+| A letter drawn as another one: a changed drawing, another letter's or region's drawing, a font that names its codes otherwise, a redrawn text (schema 21) | each drawing counts only when its proof leads to the pinned root of its code point; the revision is rebuilt with the proven drawings alone and compared byte for byte | `unicode_text` (changed bytes, swapped drawings, an extra drawing, the record's `letters` missing or wrong), `letters::tests` |
 | Browser-launch command injection (Windows) | `rundll32 url.dll,FileProtocolHandler`, http(s) only | `signpdf-auth` `only_http_urls_are_launched` |
 
 ## 7. Residual risks and limits
@@ -922,6 +924,15 @@ finding codes a verifier must give it (`core/signpdf-core/tests/attack/`, checke
   in `/Contents`: the current one, and the one written before accented characters were drawn
   (every non-ASCII character as `?`), so that older documents still verify. A verifier older
   than this change rejects a new document whose field values contain accented characters.
+  From schema version 21 the engine's letter set draws Latin, Greek, Cyrillic, Chinese, Japanese and
+  Korean text. What it lacks (Arabic, Hebrew, emoji, letters whose accent has no composed form)
+  stays `?`, and so does everything when the signer's device could not load the drawings; the
+  report then says so (`letters_not_shown`).
+- **The letter set is as good as its making.** The engine pins every drawing by hash, and holds a
+  letter to its code point and region. That the drawing of a code point looks like that letter was
+  checked once, when the set was made (`core/letter-set`: against the fonts, by width and by ink), not
+  by each verifier. Letters that look alike (Latin `A`, Greek `Α`, Cyrillic `А`) stay look-alikes on
+  the page, as in any font; the report and a copy of the text tell them apart.
 - **Mutations that lopdf tolerates.** Verification parses with `lopdf`; structurally broken
   PDFs are rejected, never accepted.
   - An object the cross-reference lists but lopdf cannot read cannot be redefined by a later
@@ -998,6 +1009,7 @@ verifiable for as long as anyone keeps it. The engine's rules are in
 | 18 | from 22 December 2026 | experimental, written by prepare only for a document with a payment field (`PAYMENT_FROM` = 18): version 17 with the `payment` field type and its terms, and payment attestations in the records' `attestations`; versions before 18 refuse both (`spec/envelope-format.md` §4.11, §5.6) |
 | 19 | from 23 December 2026 | experimental, written by prepare only for a document with an approver or a group (`APPROVAL_FROM` = 19): version 18 with the slots' `action`, the kind and status `approved`, and the slot policy's `allowed_emails`; versions before 19 refuse them (`spec/envelope-format.md` §4.12, §5.3) |
 | 20 | from 25 December 2026 | experimental, written by prepare only for a document with a date that is neither required nor *date signed*, and only when the host asks for it (`PrepareRequest.empty_optional_dates`; `SCHEMA_VERSION` = 20, `OPTIONAL_DATES_FROM`): the JSON of version 19, in which such a date may stay empty; versions before 20 reject a completed signature that leaves a shown date empty, as they always did (`spec/envelope-format.md` §4.4) |
+| 21 | from 26 December 2026 | experimental, written by prepare only when the host asks for it (`PrepareRequest.unicode_text`; `SCHEMA_VERSION` = 21, `UNICODE_TEXT_FROM`): version 20 with the records' `letters`; a signer's text is drawn from the pinned letter set, embedded with its proofs, and typed text that would not show whole is refused; versions before 21 refuse the member (`spec/envelope-format.md` §4.13) |
 | newer | a later build | refused with "unsupported version" (see below) |
 
 **Experimental until the first hosted release.** No document written before that release
@@ -1043,7 +1055,8 @@ These hold already, for every version:
 build of each supported version, each with that build's own verification report. Their reports
 from before assurance levels give `assurance` (`consumer`, `enterprise`); the corpus check reads
 it as the level today's verifier computes for the same identity (the test issuer is an account
-provider, so `consumer` is L2 and `enterprise` L3). The v20 set, 2026-12-25-4187c05, adds an optional
+provider, so `consumer` is L2 and `enterprise` L3). The v21 set, 2026-12-27-2800f78, adds text in other scripts (Greek, Cyrillic, Chinese, Japanese,
+Korean) to the documents of the v20 set. The v20 set, 2026-12-25-4187c05, adds an optional
 date left empty to the documents of the v19 set. The v19 set, 2026-12-23-4fda887, adds
 a group that signs, an approver and a group that approves to the documents of the v18 set. The v18 set, 2026-12-22-dc81c77, adds
 card payments to the documents of the v17 set (which added a phone code): held and attested, a test,

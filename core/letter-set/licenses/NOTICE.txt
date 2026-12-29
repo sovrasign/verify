@@ -1,0 +1,14 @@
+signpdf-letters-v1: drawings of letters for signed PDF documents.
+
+This is a Modified Version of two fonts, changed to a set of single drawings: Noto Sans 2.015 and
+Noto Sans CJK 2.004 (Simplified Chinese, Traditional Chinese, Japanese and Korean, Regular). It is
+not one of those fonts, and their authors did not make or endorse it.
+
+Noto Sans: Copyright 2022 The Noto Project Authors
+(https://github.com/notofonts/latin-greek-cyrillic)
+Noto Sans CJK: Copyright 2014-2021 Adobe (http://www.adobe.com/)
+
+Noto is a trademark of Google LLC.
+
+The set is licensed under the SIL Open Font License, Version 1.1. The licence follows, as it comes
+with each of the two fonts.

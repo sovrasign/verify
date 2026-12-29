@@ -3,6 +3,7 @@
 //! This CLI is the headless wrapper called out in Phase 1 of the implementation plan. It
 //! is intended for automated testing and as a free, offline standalone verifier.
 
+mod letters;
 mod mcp;
 
 use std::fs;
@@ -13,24 +14,26 @@ use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
 
+use letters::{certificate_with_letters, sign_with_letters};
 use signpdf_auth::{authenticate, LoginOptions, Provider, ProviderConfig, SystemBrowser};
 use signpdf_core::container;
 use signpdf_core::crypto::{sha256_hex, KeyPair};
+use signpdf_core::letters::LetterForms;
 use signpdf_core::ltv::testing::{TestCa, TestStatus};
 use signpdf_core::oidc::{compute_nonce, testing::TestIssuer};
 use signpdf_core::pades::Timestamper;
 use signpdf_core::timestamp::testing::TestTsa;
 use signpdf_core::workflow::{self, PrepareRequest, SignRequest, SignerSpec};
 use signpdf_core::{
-    add_document_timestamp, add_validation_data, combine_documents, completion_certificate,
-    convenience_copy_name, embed_signature_timestamp, extract_document, pades_sign,
-    pades_verify_all, prepare, revocation_targets, sign_for_timestamp, sign_with,
-    signature_timestamp_digest, typed_signature, verify, AlgorithmPolicy, CardBrand,
-    ConditionMatch, ConditionTest, DateFormat, EsignConsent, Field, FieldCondition, FieldType,
-    FormulaSpec, Hold, Identity, IdentityPolicy, InkPaths, IssuerKind, Jwks, LengthRule, Level,
-    Method, NumberFormat, NumberStyle, PaymentClaims, PaymentLine, PaymentTerms, Policy, Prefill,
-    Rect, SignAppearance, SignPdfError, SigningOrder, SlotAction, SourceDocument, TestKind,
-    TimestampPolicy, TrustStore, ValueFormat, ValueFormatKind, VerificationReport,
+    add_document_timestamp, add_validation_data, combine_documents, convenience_copy_name,
+    embed_signature_timestamp, extract_document, pades_sign, pades_verify_all, prepare,
+    revocation_targets, sign_for_timestamp, sign_with, signature_timestamp_digest, typed_signature,
+    verify, AlgorithmPolicy, CardBrand, ConditionMatch, ConditionTest, DateFormat, EsignConsent,
+    Field, FieldCondition, FieldType, FormulaSpec, Hold, Identity, IdentityPolicy, InkPaths,
+    IssuerKind, Jwks, LengthRule, Level, Method, NumberFormat, NumberStyle, PaymentClaims,
+    PaymentLine, PaymentTerms, Policy, Prefill, Rect, SignAppearance, SignPdfError, SigningOrder,
+    SlotAction, SourceDocument, TestKind, TimestampPolicy, TrustStore, ValueFormat,
+    ValueFormatKind, VerificationReport,
 };
 
 /// Issuer/audience of the bundled test identity provider the reference CLI uses to simulate a
@@ -204,6 +207,15 @@ enum Cmd {
         /// licence allows it).
         #[arg(long, value_name = "FILE", requires = "type_signature")]
         signature_font: Option<PathBuf>,
+        /// Folder with the letter set (`index.json` and the `letters-<hash>.bin` it names): the drawings
+        /// of letters outside the standard font, for a document prepared with `unicode_text`.
+        #[arg(long, value_name = "FOLDER")]
+        letters: Option<PathBuf>,
+        /// The form Han characters take in this signature, in such a document: sc (simplified
+        /// Chinese, the default), tc, jp or kr; or plain, which draws '?' for every letter the
+        /// standard font lacks.
+        #[arg(long, value_name = "FORMS", value_parser = letters::parse_forms)]
+        letter_forms: Option<LetterForms>,
     },
     /// Interactively sign in to a federated provider and print the verified identity. Useful as a
     /// connectivity/identity preflight; the resulting token is bound to a throwaway nonce and
@@ -242,6 +254,14 @@ enum Cmd {
         input: PathBuf,
         #[arg(long, default_value = "certificate.pdf")]
         out: PathBuf,
+        /// Folder with the letter set, to draw names and titles outside the standard font (as in
+        /// `sign`). Without it they show '?' in place of the letters it lacks.
+        #[arg(long, value_name = "FOLDER")]
+        letters: Option<PathBuf>,
+        /// The form Han characters take where the document does not say: sc (the default), tc, jp
+        /// or kr.
+        #[arg(long, value_name = "FORMS", value_parser = letters::parse_forms)]
+        letter_forms: Option<LetterForms>,
         #[command(flatten)]
         trust: TrustArgs,
     },
@@ -345,6 +365,10 @@ enum Cmd {
         /// Directory for the demo artifacts (default: a fresh temp directory).
         #[arg(long)]
         out_dir: Option<PathBuf>,
+        /// Folder with the letter set, for the demo's text in other scripts. Without it that text
+        /// is drawn with '?'.
+        #[arg(long, value_name = "FOLDER")]
+        letters: Option<PathBuf>,
     },
     /// TESTS ONLY: serve an untrusted RFC 3161 Time-Stamp Authority on 127.0.0.1 (the engine's
     /// test TSA, with a fresh key). Prints one JSON line `{"url", "cert_der_b64"}`, then answers
@@ -532,6 +556,11 @@ struct PrepareSpec {
     /// Absent: its signer has to choose the date.
     #[serde(default)]
     empty_optional_dates: bool,
+    /// Draw every script the letter set has, instead of `?` outside Western European letters. The
+    /// document is then prepared in the envelope version that has this, which older verifiers
+    /// refuse as newer, and signing needs the set (`sign --letters`).
+    #[serde(default)]
+    unicode_text: bool,
 }
 
 /// Reads a list that is there: `null` is no list, and is an error.
@@ -859,7 +888,7 @@ fn is_unsupported_version(e: &anyhow::Error) -> bool {
     e.chain().any(|c| {
         matches!(
             c.downcast_ref::<SignPdfError>(),
-            Some(SignPdfError::UnsupportedSchemaVersion { .. })
+            Some(SignPdfError::UnsupportedSchemaVersion { .. } | SignPdfError::NewerWord(_))
         )
     })
 }
@@ -909,6 +938,8 @@ fn run(cli: Cli) -> Result<()> {
             initials,
             type_signature,
             signature_font,
+            letters,
+            letter_forms,
         } => {
             let method = resolve_login(email, enterprise, oidc, client_id, issuer)?;
             // The typed signature first: a name the font cannot draw fails before any sign-in.
@@ -951,6 +982,8 @@ fn run(cli: Cli) -> Result<()> {
                     esign_consent,
                     initials,
                     typed_signature,
+                    letters,
+                    letter_forms,
                 },
             )
         }
@@ -965,9 +998,16 @@ fn run(cli: Cli) -> Result<()> {
             std::io::stdout().lock(),
             &trust.load()?,
         ),
-        Cmd::Certificate { input, out, trust } => {
+        Cmd::Certificate {
+            input,
+            out,
+            letters,
+            letter_forms,
+            trust,
+        } => {
             let pdf = fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
-            let cert = completion_certificate(&pdf, &trust.load()?)?;
+            let forms = letter_forms.unwrap_or_default();
+            let cert = certificate_with_letters(&pdf, &trust.load()?, letters.as_deref(), forms)?;
             fs::write(&out, cert)?;
             println!("Wrote certificate of completion to {}", out.display());
             Ok(())
@@ -1004,7 +1044,7 @@ fn run(cli: Cli) -> Result<()> {
             offline,
             trust,
         } => cmd_ltv(&input, &out, &tsa_url, &ocsp, &crl, offline, &trust.load()?),
-        Cmd::Demo { out_dir } => cmd_demo(out_dir),
+        Cmd::Demo { out_dir, letters } => cmd_demo(out_dir, letters),
         Cmd::TestTsa { port, cert_out } => cmd_test_tsa(port, cert_out),
         Cmd::TestFont { out } => {
             fs::write(&out, signpdf_core::ink::typed::testing::font())
@@ -1285,6 +1325,7 @@ fn cmd_prepare(
         opening: None,
         test: false,
         empty_optional_dates: spec.empty_optional_dates,
+        unicode_text: spec.unicode_text,
         title: spec.title,
         signers,
         fields: spec.fields,
@@ -1464,6 +1505,9 @@ struct SignChoices {
     initials: Option<String>,
     /// The glyph outlines of a typed signature.
     typed_signature: Option<InkPaths>,
+    /// The folder with the letter set, and the form Han characters take.
+    letters: Option<PathBuf>,
+    letter_forms: Option<LetterForms>,
 }
 
 fn cmd_sign(
@@ -1483,6 +1527,8 @@ fn cmd_sign(
         esign_consent,
         initials,
         typed_signature,
+        letters,
+        letter_forms,
     } = choices;
     let tsa_url = tsa_url.as_deref();
     let bytes = fs::read(input)?;
@@ -1516,7 +1562,7 @@ fn cmd_sign(
     let signer_key = KeyPair::generate();
     let token = obtain_identity(method, &signer_key, &sha256_hex(&bytes))?;
 
-    let req = SignRequest {
+    let mut req = SignRequest {
         signer_id: signer.to_string(),
         field_values,
         decline,
@@ -1530,15 +1576,14 @@ fn cmd_sign(
         esign_consent,
         initials,
         typed_signature,
+        letter_forms,
         ..Default::default()
     };
     let tsa = tsa_url.map(|u| HttpTsa(u.to_string()));
-    let updated = sign_with(
-        &bytes,
-        &signer_key,
-        &req,
-        tsa.as_ref().map(|t| t as &dyn Timestamper),
-    )?;
+    let tsa = tsa.as_ref().map(|t| t as &dyn Timestamper);
+    let updated = sign_with_letters(letters.as_deref(), &mut req, |req| {
+        sign_with(&bytes, &signer_key, req, tsa)
+    })?;
     fs::write(out, &updated)?;
     let verb = match (decline, approve) {
         (true, _) => "Declined",
@@ -1767,6 +1812,8 @@ fn print_report(report: &VerificationReport) {
             "TEST DOCUMENT - NOT A LEGAL SIGNATURE"
         } else if report.valid {
             "VALID"
+        } else if report.trusted_time_pending && report.unsigned() {
+            "INTACT, NOT SIGNED"
         } else if report.trusted_time_pending {
             "INTACT, WAITING FOR A TRUSTED TIMESTAMP"
         } else if report.integrity_ok {
@@ -2333,7 +2380,8 @@ fn parse_rect(rect: Option<String>) -> Result<Option<[f32; 4]>> {
     Ok(Some([parts[0], parts[1], parts[2], parts[3]]))
 }
 
-fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
+fn cmd_demo(out_dir: Option<PathBuf>, letters: Option<PathBuf>) -> Result<()> {
+    let letters = letters.as_deref();
     let dir = out_dir.unwrap_or_else(|| {
         std::env::temp_dir().join(format!("signpdf-demo-{}", std::process::id()))
     });
@@ -2358,6 +2406,7 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
         opening: None,
         test: false,
         empty_optional_dates: true,
+        unicode_text: true,
         title: "Mutual NDA".into(),
         signers: vec![
             // A group (envelope schema 19): Alice or Amy signs for Example's legal team.
@@ -2658,7 +2707,8 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
         ("copy-email".into(), "true".into()),
         (
             "notes".into(),
-            "Please send the countersigned copy to our legal team.\nOffice hours: 9 to 5.".into(),
+            // Other scripts, in letters of the engine's set (schema version 21).
+            "Copy to Zoë Łukasz and 王小明, please.\nOffice hours: 9 to 5. Ελλάδα, Юлія.".into(),
         ),
         ("format".into(), "PDF".into()),
         ("start".into(), "2026-12-01".into()),
@@ -2695,7 +2745,12 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
     bob_req.esign_consent = Some(demo_consent("fr")?);
     // Bob's signature timestamp is added in two steps, as the browser signer does: sign with room
     // for it, then embed the token.
-    let bob_signed = sign_for_timestamp(&after_alice, &bob_key, &bob_req)?;
+    if letters.is_none() {
+        bob_req.letter_forms = Some(LetterForms::Plain);
+    }
+    let bob_signed = sign_with_letters(letters, &mut bob_req, |req| {
+        sign_for_timestamp(&after_alice, &bob_key, req)
+    })?;
     let digest = signature_timestamp_digest(&bob_signed)?;
     let response = tsa.respond(&signpdf_core::timestamp::build_request(&digest))?;
     let token = signpdf_core::timestamp::parse_response(&response, &digest)?.token_der;
@@ -2714,7 +2769,7 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
     let evidence_ok = demo_evidence_ok(&report);
     fs::write(
         dir.join("certificate.pdf"),
-        completion_certificate(&after_bob, &trust)?,
+        certificate_with_letters(&after_bob, &trust, letters, LetterForms::default())?,
     )?;
     println!("\nWrote a certificate of completion to certificate.pdf");
 
@@ -2763,7 +2818,7 @@ fn cmd_demo(out_dir: Option<PathBuf>) -> Result<()> {
 
     let no_timestamps_ok = demo_no_timestamps(&dir, &pdf, &request, &tsa, &trust)?;
     let ltv_ok = demo_ltv(&dir, &after_bob, &ca, &tsa, &trust)?;
-    let documents_ok = demo_documents(&dir, &tsa, &trust)?;
+    let documents_ok = demo_documents(&dir, &tsa, &trust, letters)?;
 
     println!("\nArtifacts written to {}", dir.display());
     let every_time_from_tsa = report.signatures.len() == 2
@@ -2855,7 +2910,12 @@ fn demo_pdf(title: &str, pages: usize, size: (u32, u32)) -> Vec<u8> {
 /// parallel, each with fields in two of the documents and a signature timestamp. Writes
 /// `prepared-documents.pdf`, `signed-documents.pdf` and a convenience copy of the second
 /// document; returns whether everything behaved.
-fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> Result<bool> {
+fn demo_documents(
+    dir: &std::path::Path,
+    tsa: &TestTsa,
+    trust: &TrustStore,
+    letters: Option<&std::path::Path>,
+) -> Result<bool> {
     let alice_email = "alice@example.com";
     let bob_email = "bob@example.com";
     let (carol_email, dan_email) = ("carol@example.com", "dan@example.com");
@@ -2889,6 +2949,7 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
         opening: None,
         test: false,
         empty_optional_dates: true,
+        unicode_text: true,
         title: "Services agreement with schedules".into(),
         signers: vec![
             SignerSpec {
@@ -3035,7 +3096,10 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
     fs::write(dir.join("prepared-documents.pdf"), &prepared)?;
 
     let bob_key = KeyPair::generate();
-    let mut bob_values = vec![("bob-ref".to_string(), "PO-2026-118".to_string())];
+    let mut bob_values = vec![(
+        "bob-ref".to_string(),
+        "PO-2026-118 山田太郎 김민수".to_string(),
+    )];
     let (fee, claims) = demo_hold(&prepared, "s2", &bob_values)?;
     bob_values.push(("bob-pays".into(), fee));
     let bob_dev = mint_dev_identity_with(
@@ -3059,7 +3123,14 @@ fn demo_documents(dir: &std::path::Path, tsa: &TestTsa, trust: &TrustStore) -> R
         media_type: "application/pdf".into(),
         data: demo_pdf("Purchase order PO-2026-118", 1, (595, 842)),
     }];
-    let after_bob = sign_with(&prepared, &bob_key, &bob_req, Some(tsa))?;
+    // His Han characters take their Japanese forms, whatever the reader's language.
+    bob_req.letter_forms = Some(match letters {
+        Some(_) => LetterForms::Jp,
+        None => LetterForms::Plain,
+    });
+    let after_bob = sign_with_letters(letters, &mut bob_req, |req| {
+        sign_with(&prepared, &bob_key, req, Some(tsa))
+    })?;
     // Carol approves; then Dan does for the finance team, whose cost center he writes.
     let mut approved = after_bob;
     for (email, values) in [
@@ -3619,6 +3690,7 @@ mod tests {
             opening: None,
             test: false,
             empty_optional_dates: false,
+            unicode_text: false,
             title: "Live TSA".into(),
             signers: vec![SignerSpec {
                 id: "s1".into(),

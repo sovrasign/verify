@@ -41,6 +41,9 @@ lopdf.workspace = true
 rsa.workspace = true
 sha1.workspace = true
 miniz_oxide.workspace = true
+# Composed text (NFC) for the letter set (envelope schema version 21); already in the tree through
+# lopdf's stringprep. Pure Rust, no unsafe code outside its table lookups.
+unicode-normalization = { version = "0.1", default-features = false }
 # Pure Rust, no unsafe code, no allocation while parsing; only what typed signatures use: glyph
 # outlines, metrics and pair kerning (`opentype-layout` for the GPOS `kern` feature). Already in
 # the tree through lopdf. RustSec marks it unmaintained (RUSTSEC-2026-0192, informational, no

@@ -25,7 +25,7 @@ use signpdf_ffi::{
     signpdf_sign_increment, signpdf_timestamp_request, signpdf_trust_well_known,
     signpdf_typed_signature, signpdf_verify, signpdf_verify_with_trust, signpdf_version,
     SignPdfBuffer, SIGNPDF_ERR_DECODE, SIGNPDF_ERR_ENGINE, SIGNPDF_ERR_IDENTITY, SIGNPDF_ERR_INPUT,
-    SIGNPDF_ERR_PANIC, SIGNPDF_ERR_TIMESTAMP, SIGNPDF_ERR_TOO_LARGE,
+    SIGNPDF_ERR_LETTERS_NEEDED, SIGNPDF_ERR_PANIC, SIGNPDF_ERR_TIMESTAMP, SIGNPDF_ERR_TOO_LARGE,
     SIGNPDF_ERR_UNSUPPORTED_VERSION, SIGNPDF_ERR_WORKFLOW, SIGNPDF_OK,
 };
 
@@ -111,6 +111,7 @@ fn nda_request(pdf: &[u8], preparer: &Identity) -> PrepareRequest {
         opening: None,
         test: false,
         empty_optional_dates: false,
+        unicode_text: false,
         title: "FFI NDA".to_string(),
         signers: vec![
             SignerSpec {
@@ -513,6 +514,54 @@ fn ffi_prepare_sign_verify_full_cycle_over_the_c_abi() {
     assert_eq!(report["valid"], serde_json::Value::Bool(true));
     assert_eq!(report["complete"], serde_json::Value::Bool(true));
     assert_eq!(report["signatures"].as_array().unwrap().len(), 2);
+}
+
+/// Envelope schema version 21: a host with no letter drawings is told which are missing, and
+/// signs nothing; when it asks for the standard font alone, the report says what the page lacks.
+#[test]
+fn ffi_letters_the_host_cannot_draw_are_refused_or_reported() {
+    let preparer = Identity::generate("Alice (preparer)", "preparer@example.com");
+    let alice = Identity::generate("Alice", "alice@example.com");
+    let pdf = container::make_sample_pdf("FFI letters");
+    let mut req = nda_request(&pdf, &preparer);
+    req.unicode_text = true;
+    req.fields.push(Field {
+        field_type: FieldType::Text,
+        rect: Rect {
+            x: 72.0,
+            y: 300.0,
+            w: 300.0,
+            h: 20.0,
+        },
+        ..sig_field("city", "s1")
+    });
+    let prepared = prepare(&pdf, &req, &preparer.key_pair().unwrap()).unwrap();
+    let mut req = sign_request("alice@example.com", &alice, &prepared, "s1");
+    req.field_values = vec![("city".into(), "Łódź".into())];
+    let alice = serde_json::to_vec(&alice).unwrap();
+    let sign = |req: &SignRequest| {
+        let req = serde_json::to_vec(req).unwrap();
+        ffi_call(signpdf_sign, &prepared, &req, &alice)
+    };
+
+    let (code, msg) = sign(&req);
+    assert_eq!(code, SIGNPDF_ERR_LETTERS_NEEDED);
+    let msg = String::from_utf8(msg).unwrap();
+    // It tells nothing of the letters: messages end up in logs.
+    assert_eq!(msg, "the drawings of some characters are needed to sign");
+
+    req.letter_forms = Some(signpdf_core::letters::LetterForms::Plain);
+    let (code, signed) = sign(&req);
+    assert_eq!(code, SIGNPDF_OK);
+    let report = verify_trusted(&signed);
+    assert_eq!(report["valid"], true);
+    let codes: Vec<&str> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    assert!(codes.contains(&"letters_not_shown"), "{codes:?}");
 }
 
 #[test]

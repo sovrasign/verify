@@ -246,6 +246,20 @@ pub const VIA_PASSKEY: &str = "passkey";
 /// browser ([`crate::oidc::ACR_ACCOUNT_SESSION`]); only for the slot of the account that prepared
 /// the document (§13 check 10).
 pub const VIA_APP_SESSION: &str = "app-session";
+/// Every `via` an exchange record may hold, with the envelope schema version it came with.
+///
+/// **A new word needs a new schema version**, here and wherever the engine accepts a fixed word: an
+/// engine that does not know it must answer "made by a newer version", and it reads the version
+/// before anything else. Added to a version already in use, the word makes the engines in people's
+/// hands call a good document not valid. (`app-session` came that way, days after version 14; no
+/// word may again. `opening_binding::a_new_word_comes_with_a_new_version` holds the list.)
+pub const VIAS: [(&str, u32); 5] = [
+    (VIA_CODE_EXCHANGE, 14),
+    (VIA_EMAIL_CODE, 14),
+    (VIA_CODE_PASS, 14),
+    (VIA_PASSKEY, 14),
+    (VIA_APP_SESSION, 14),
+];
 /// The oldest app sign-in an app-session token may stand on: its `auth_time` at most this before
 /// its `iat` (the preparer token's rule, chapter 07 §5.4.3 of the hosted service).
 pub const APP_SESSION_MAX_AGE_SECS: i64 = 43_200;
@@ -268,6 +282,19 @@ impl OpeningExchange {
         }
         x.check_literals()?;
         Ok(x)
+    }
+
+    /// The `via` of an exchange record that is sound in everything but that word, one this build
+    /// does not know. Only the service's signature over the record says that a service wrote it.
+    pub(crate) fn unknown_via(b: &[u8]) -> Option<String> {
+        let mut x: OpeningExchange = serde_json::from_slice(b).ok()?;
+        if x.to_bytes() != b || VIAS.iter().any(|(v, _)| *v == x.via) {
+            return None;
+        }
+        let word = std::mem::replace(&mut x.via, VIA_CODE_EXCHANGE.into());
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        (x.check_literals().is_ok() && (1..=32).contains(&word.len()) && word.chars().all(plain))
+            .then_some(word)
     }
 
     fn check_literals(&self) -> Result<()> {
@@ -293,15 +320,7 @@ impl OpeningExchange {
         if !is_hex64(&self.id_token_sha256) {
             return bad("id_token_sha256");
         }
-        if ![
-            VIA_CODE_EXCHANGE,
-            VIA_EMAIL_CODE,
-            VIA_CODE_PASS,
-            VIA_PASSKEY,
-            VIA_APP_SESSION,
-        ]
-        .contains(&self.via.as_str())
-        {
+        if !VIAS.iter().any(|(v, _)| *v == self.via) {
             return bad("via");
         }
         if self.method.is_empty() {

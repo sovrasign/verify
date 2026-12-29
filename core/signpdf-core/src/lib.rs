@@ -61,6 +61,7 @@ pub mod initials;
 pub mod ink;
 pub mod intake;
 pub mod keystore;
+pub mod letters;
 pub mod ltv;
 pub mod messages;
 pub mod model;
@@ -95,6 +96,7 @@ pub use keystore::{FileKeyStore, Identity, KeyStore};
 pub use algorithms::{Algorithm, AlgorithmPolicy, AlgorithmPolicyStatus, AlgorithmRule};
 pub use certificate::{
     completion_certificate, completion_certificate_for_form, completion_certificate_named,
+    completion_certificate_with, Certificate, CertificateOptions,
 };
 pub use conditions::{
     check_conditions, Condition, ConditionField, ConditionFieldError, NumberComparison,
@@ -191,9 +193,9 @@ pub use workflow::{
     embed_increment_signature_timestamp, embed_signature_timestamp,
     increment_signature_timestamp_digest, prepare, prepare_document_timestamp, read_envelope,
     revocation_targets, sign, sign_for_timestamp, sign_for_timestamp_increment, sign_increment,
-    sign_with, signature_timestamp_digest, verify, verify_at, DocumentTimestampStatus,
-    ExistedBefore, PrepareRequest, RevocationTarget, SignRequest, SignatureStatus, TimestampStatus,
-    ValidationDataSummary, VerificationReport,
+    sign_with, signature_timestamp_digest, value_fit, value_fit_with, verify, verify_at,
+    DocumentTimestampStatus, ExistedBefore, PrepareRequest, RevocationTarget, SignRequest,
+    SignatureStatus, TimestampStatus, ValidationDataSummary, VerificationReport,
 };
 
 /// Current envelope schema version. v2 replaced trust-on-first-use with federated (OIDC)
@@ -228,9 +230,10 @@ pub use workflow::{
 /// it; v19 adds approvals (a slot's `action`, [`model::SlotAction`], and the record kind
 /// `approved`) and slots that any one address of a list may fill
 /// ([`oidc::IdentityPolicy::allowed_emails`]); v20 lets a date that is neither required nor a
-/// *date signed* field stay empty ([`dates::may_stay_empty`]). See [`schema`] for the versions this
-/// build reads.
-pub const SCHEMA_VERSION: u32 = 20;
+/// *date signed* field stay empty ([`dates::may_stay_empty`]); v21 draws the letters the standard
+/// font lacks from the letter set ([`letters`]) instead of as `?`, and a signature record names the
+/// forms it used ([`letters::LetterForms`]). See [`schema`] for the versions this build reads.
+pub const SCHEMA_VERSION: u32 = 21;
 
 /// The version `prepare` writes for a test document without smart fields: 15, as before smart
 /// fields, so that such documents keep the version a verifier of version 15 reads.
@@ -246,7 +249,9 @@ pub const TEST_SCHEMA_VERSION: u32 = 15;
 /// a payment field as [`schema::PAYMENT_FROM`] (18); and only a document with a slot that approves
 /// or a slot's list of allowed addresses as [`schema::APPROVAL_FROM`] (19); and only a document with
 /// a date the signer may leave empty, when the host asks for it
-/// ([`PrepareRequest::empty_optional_dates`]), as [`schema::OPTIONAL_DATES_FROM`].
+/// ([`PrepareRequest::empty_optional_dates`]), as [`schema::OPTIONAL_DATES_FROM`]; and only a
+/// document whose host asks for every script ([`PrepareRequest::unicode_text`]) as
+/// [`schema::UNICODE_TEXT_FROM`].
 pub const LIVE_SCHEMA_VERSION: u32 = 14;
 
 const _: () = assert!(LIVE_SCHEMA_VERSION < TEST_SCHEMA_VERSION);

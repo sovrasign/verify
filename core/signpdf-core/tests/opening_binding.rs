@@ -4,6 +4,7 @@
 //! revision (the closed set of changes), and the external-key steps.
 
 mod common;
+mod letters_sample;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -12,10 +13,13 @@ use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::SigningKey;
 use serde_json::{json, Value};
 use signpdf_core::crypto::{sha256_hex, KeyPair};
+use signpdf_core::letters::{LetterForms, Region};
 use signpdf_core::oidc::testing::shared_es256;
 use signpdf_core::opening::*;
 use signpdf_core::timestamp::testing::TestTsa;
-use signpdf_core::workflow::testing::{sign_malicious, sign_redrawn, sign_with_extra_objects};
+use signpdf_core::workflow::testing::{
+    resign_last_record, sign_malicious, sign_redrawn, sign_with_extra_objects,
+};
 use signpdf_core::workflow::{
     embed_signature_timestamp, prepare, sign, sign_for_timestamp, signature_timestamp_digest,
     verify, SignRequest, VerificationReport,
@@ -115,6 +119,8 @@ struct Terms {
     s2: IdentityPolicy,
     timestamps: TimestampPolicy,
     opening: Option<OpeningTerms>,
+    /// Text in every script of the letter set (envelope schema 21).
+    unicode_text: bool,
 }
 
 impl Default for Terms {
@@ -133,6 +139,7 @@ impl Default for Terms {
                     client_id: AUDIENCE.into(),
                 }],
             }),
+            unicode_text: false,
         }
     }
 }
@@ -156,6 +163,7 @@ fn world(terms: Terms) -> World {
     );
     req.policy.signature_timestamps = terms.timestamps;
     req.opening = terms.opening;
+    req.unicode_text = terms.unicode_text;
     let prepared = prepare(&pdf, &req, &pkey).unwrap();
     let envelope_id = signpdf_core::read_envelope(&prepared).unwrap().envelope_id;
     let tsa = TestTsa::new();
@@ -419,6 +427,99 @@ fn assert_invalid(r: &VerificationReport, code: &str) {
     );
 }
 
+// --- a word this build does not know --------------------------------------------------------------
+
+/// Alice's revision with the exchange record's `via` changed to a word this build does not know
+/// (and `also`), the manifest signed by `by`, and the record signed again.
+fn signed_with_unknown_via(
+    w: &World,
+    by: Option<&Attestor>,
+    also: &dyn Fn(&mut signpdf_core::Envelope),
+) -> Vec<u8> {
+    let key = KeyPair::generate();
+    let tw = Tweaks::default();
+    let mut p = parts(w, "s1", "alice@example.com", &key.public_sec1(), &tw);
+    let input = opening_input(w, &mut p, &values_only(), IntentAction::Sign, &tw);
+    let new = OpeningExchange {
+        via: "face-scan".into(),
+        ..p.exchange.clone().unwrap()
+    };
+    let mut claims = p.claims.clone().unwrap();
+    claims.exchange_sha256 = sha256_hex(&new.to_bytes());
+    let signed = sign_malicious(&w.prepared, &key, &alice_request(input), false, &|env| {
+        let b = env.signatures[0].binding.as_mut().unwrap();
+        b.exchange = URL_SAFE_NO_PAD.encode(new.to_bytes());
+        if let Some(attestor) = by {
+            b.manifest = attestor.sign(&claims);
+        }
+        also(env);
+        resign_last_record(env, &key);
+    })
+    .unwrap();
+    stamp_at(w, &signed, p.s)
+}
+
+/// The word in a record the service signed for: made by a newer version, so no verdict. In any
+/// other record, or beside another failure, the document is not valid.
+#[test]
+fn an_unknown_word_the_service_signed_is_a_newer_version() {
+    let w = world(Terms::default());
+    let nothing = |_: &mut signpdf_core::Envelope| {};
+    match verify(
+        &signed_with_unknown_via(&w, Some(&w.attestor), &nothing),
+        &w.trust,
+    ) {
+        Err(e @ signpdf_core::SignPdfError::NewerWord(_)) => {
+            assert_eq!(e.code(), "unsupported_version");
+            assert!(e.to_string().contains("'face-scan'"), "{e}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let other = Attestor::new(&w.attestor.kid);
+    for by in [None, Some(&other)] {
+        let r = verify(&signed_with_unknown_via(&w, by, &nothing), &w.trust).unwrap();
+        assert_invalid(&r, "opening_malformed");
+    }
+    let retitled = |env: &mut signpdf_core::Envelope| env.title = "Another agreement".into();
+    let r = verify(
+        &signed_with_unknown_via(&w, Some(&w.attestor), &retitled),
+        &w.trust,
+    );
+    assert!(!r.unwrap().valid);
+    // Nothing is signed with it either.
+    let via = |e: &mut OpeningExchange| e.via = "face-scan".into();
+    let tw = Tweaks {
+        exchange: Some(&via),
+        ..Tweaks::default()
+    };
+    assert_refused(alice_signs(&w, &tw), "opening_malformed");
+}
+
+/// If this fails because you added a word: raise `SCHEMA_VERSION`, give the word that version, and
+/// add it here with it. Never add a word to a version that is in use: the engines people have call
+/// such a document not valid.
+#[test]
+fn a_new_word_comes_with_a_new_version() {
+    assert_eq!(
+        VIAS,
+        [
+            ("code-exchange", 14),
+            ("email-code", 14),
+            ("code-pass", 14),
+            ("passkey", 14),
+            ("app-session", 14),
+        ]
+    );
+    assert_eq!((MATCH_SUBJECT, MATCH_EMAIL), ("subject", "email"));
+    assert_eq!(BINDING_OPENING_V1, "opening-v1");
+    let actions = [
+        IntentAction::Sign,
+        IntentAction::Decline,
+        IntentAction::Approve,
+    ];
+    assert_eq!(actions.map(|a| a.as_str()), ["sign", "decline", "approve"]);
+}
+
 // --- the positive paths ---------------------------------------------------------------------------
 
 #[test]
@@ -560,20 +661,20 @@ fn a_confirmation_at_opening_never_changes_the_action_or_the_list() {
     assert!(acts_at_opening(&w, alice, IntentAction::Sign, false).is_ok());
 }
 
-#[test]
-fn the_external_key_steps_sign_with_a_key_the_engine_never_holds() {
-    let w = world(Terms::default());
-    let k = fresh_key();
-    let public = k.verifying_key().to_sec1_point(false).as_bytes().to_vec();
-    let tw = Tweaks::default();
-    let mut p = parts(&w, "s1", "alice@example.com", &public, &tw);
-    let input = opening_input(&w, &mut p, &values_only(), IntentAction::Sign, &tw);
+/// What the signing page does with a key the engine never holds: the steps until the document is
+/// signed, and how many times the key was asked.
+fn external_steps(
+    w: &World,
+    k: &SigningKey,
+    public: &[u8],
+    request: &SignRequest,
+) -> (Vec<u8>, i32) {
     let (mut session, mut step) =
-        ExternalSign::begin(&w.prepared, &public, &alice_request(input), false, true).unwrap();
+        ExternalSign::begin(&w.prepared, public, request, false, true).unwrap();
     let mut rounds = 0;
-    let signed = loop {
+    loop {
         match step {
-            ExternalStep::Done(pdf) => break pdf,
+            ExternalStep::Done(pdf) => return (pdf, rounds),
             ExternalStep::Sign(messages) => {
                 rounds += 1;
                 assert!(rounds <= 3, "the steps must end");
@@ -587,12 +688,82 @@ fn the_external_key_steps_sign_with_a_key_the_engine_never_holds() {
                 step = session.next(&answers).unwrap();
             }
         }
-    };
+    }
+}
+
+#[test]
+fn the_external_key_steps_sign_with_a_key_the_engine_never_holds() {
+    let w = world(Terms::default());
+    let k = fresh_key();
+    let public = k.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+    let tw = Tweaks::default();
+    let mut p = parts(&w, "s1", "alice@example.com", &public, &tw);
+    let input = opening_input(&w, &mut p, &values_only(), IntentAction::Sign, &tw);
+    let (signed, rounds) = external_steps(&w, &k, &public, &alice_request(input));
     assert_eq!(rounds, 2);
     let signed = stamp_at(&w, &signed, p.s);
     let r = verify(&signed, &w.trust).unwrap();
     assert!(r.signatures[0].valid, "{:?}", r.messages);
     assert_eq!(r.signatures[0].binding.mode, BINDING_OPENING_V1);
+}
+
+/// Text of the letter set (envelope schema 21) confirmed at opening, as the signing page does it:
+/// the digest first, then the steps. The intent holds the text and not how it is drawn, so a page
+/// that can't load the drawings signs in `plain` with the digest it has.
+#[test]
+fn a_text_in_another_script_confirmed_at_opening_verifies() {
+    let w = world(Terms {
+        unicode_text: true,
+        ..Terms::default()
+    });
+    let k = fresh_key();
+    let public = k.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+    let tw = Tweaks::default();
+    let letters: Vec<String> = letters_sample::group_files_of(Region::Tc)
+        .iter()
+        .map(|f| signpdf_core::crypto::b64_encode_pub(f))
+        .collect();
+    let digest_with = SignRequest {
+        field_values: vec![("t1".into(), "骨直令".into())],
+        letter_forms: Some(LetterForms::Tc),
+        letters: letters.clone(),
+        ..values_only()
+    };
+    let mut intents = Vec::new();
+    for (forms, letters) in [(LetterForms::Tc, letters), (LetterForms::Plain, Vec::new())] {
+        let mut p = parts(&w, "s1", "alice@example.com", &public, &tw);
+        let request = SignRequest {
+            opening: Some(opening_input(
+                &w,
+                &mut p,
+                &digest_with,
+                IntentAction::Sign,
+                &tw,
+            )),
+            letter_forms: Some(forms),
+            letters,
+            ..digest_with.clone()
+        };
+        let (signed, _) = external_steps(&w, &k, &public, &request);
+        signer_increment_check(&signed, 0).unwrap();
+        let (_, intent, _) = intent_digest_of_revision(&signed, 0).unwrap();
+        assert_eq!(intent, p.claims.unwrap().intent_sha256, "{forms:?}");
+        intents.push(intent);
+        let r = verify(&stamp_at(&w, &signed, p.s), &w.trust).unwrap();
+        assert!(r.signatures[0].valid, "{forms:?}: {:?}", r.messages);
+        assert_eq!(r.signatures[0].binding.mode, BINDING_OPENING_V1);
+        assert_eq!(r.envelope.unwrap().signatures[0].letters, Some(forms));
+        let said = r.findings.iter().any(|f| f.code == "letters_not_shown");
+        assert_eq!(said, forms == LetterForms::Plain);
+        // Without its drawings the text is not signed, whatever was confirmed.
+        let without = SignRequest {
+            letters: Vec::new(),
+            ..request
+        };
+        let begun = ExternalSign::begin(&w.prepared, &public, &without, false, true);
+        assert_eq!(begun.is_err(), forms == LetterForms::Tc);
+    }
+    assert_eq!(intents[0], intents[1]);
 }
 
 #[test]

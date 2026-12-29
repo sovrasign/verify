@@ -178,6 +178,7 @@ mod tests {
                 opening: None,
                 test: false,
                 empty_optional_dates: false,
+                unicode_text: false,
                 title: "MCP test".into(),
                 signers: vec![SignerSpec {
                     id: "s1".into(),

@@ -332,7 +332,8 @@ fn the_certificate_names_approvals_beside_the_times() {
     };
     let prepared = approval_first();
     let waiting = text_of(&prepared, &trust());
-    assert!(waiting.contains("the times below are the signers' device clocks"));
+    assert!(waiting.contains("Signing times: none."), "{waiting}");
+    assert!(waiting.contains("Status: no signatures or approvals in this copy"));
     let (key, req) = approve(CAROL, &prepared);
     let half = sign(&prepared, &key, &at_nine(req)).unwrap();
     let text = text_of(&half, &trust());

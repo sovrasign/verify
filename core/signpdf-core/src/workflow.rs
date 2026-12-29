@@ -35,6 +35,8 @@ use crate::formats::FieldCheck;
 use crate::formula;
 use crate::initials::{self, InitialsRule};
 use crate::ink::{self, SignatureDrawing};
+use crate::letters::typeset::LetterBook;
+use crate::letters::LetterForms;
 use crate::ltv;
 use crate::messages::{self as m, Finding, MessageCode, Severity};
 use crate::model::{
@@ -151,6 +153,18 @@ pub struct PrepareRequest {
     /// envelope keeps its version for life, whatever the host does later.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub empty_optional_dates: bool,
+    /// Draw every script the engine has letters for ([`crate::letters`]), instead of `?` outside
+    /// Western European letters: the document is prepared in version
+    /// [`schema::UNICODE_TEXT_FROM`], which older engines refuse as newer. False, the default: the
+    /// document keeps the version it would have had. A host turns it on once every engine that
+    /// reads its documents knows that version, and its signing page can load the drawings
+    /// ([`SignRequest::letters`]). A value the sender filled in must then show whole.
+    ///
+    /// Version 21 follows version 20, so its optional dates may stay empty. Without
+    /// `empty_optional_dates` the signer has to choose them, as before: they are then sealed as
+    /// required.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unicode_text: bool,
 }
 
 /// A request to sign (or decline) a document.
@@ -241,6 +255,17 @@ pub struct SignRequest {
     /// checks the rest.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attestations: Vec<String>,
+    /// The drawings of the letters outside the standard font (envelope schema version 21): group
+    /// files of the letter set, base64 ([`crate::letters::read_group`]). Each is checked against
+    /// the hashes this engine holds; those not needed are ignored. When one is missing, signing
+    /// refuses with [`SignPdfError::LettersNeeded`], which names them all.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub letters: Vec<String>,
+    /// How to draw Han characters, from the signer's language, or `plain` when the drawings cannot
+    /// be loaded (envelope schema version 21, [`SignatureRecord::letters`]). Absent: the simplified
+    /// Chinese forms. Ignored in older versions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub letter_forms: Option<LetterForms>,
 }
 
 /// Outcome of checking an embedded RFC 3161 timestamp.
@@ -574,6 +599,15 @@ pub struct VerificationReport {
 }
 
 impl VerificationReport {
+    /// Whether nobody has signed or approved this copy. A file can't show whether its envelope is still
+    /// open or has ended without a signature: it is the same file.
+    pub fn unsigned(&self) -> bool {
+        !self
+            .signatures
+            .iter()
+            .any(|s| s.kind != RecordKind::Declined.as_str())
+    }
+
     /// Record a finding that breaks the document's integrity.
     fn fail(&mut self, f: Finding) {
         self.integrity_ok = false;
@@ -741,6 +775,9 @@ fn validate_prepare_request(source_pdf: &[u8], request: &PrepareRequest) -> Resu
         if let Some(p) = &f.prefill {
             crate::formats::refuse_card_number(f.field_type, &p.value)
                 .map_err(|e| card_number_refused(&f.id, e))?;
+            if request.unicode_text {
+                check_prefill_shows_whole(f, &p.value)?;
+            }
         }
     }
     // Rules of this build and this moment: checked when preparing, not when verifying.
@@ -1355,68 +1392,69 @@ fn prepare_inner(
         .collect();
 
     let now = now_rfc3339();
-    let mut envelope =
-        Envelope {
-            // A live document keeps version 14, byte for byte what earlier builds wrote; only a test
-            // document needs version 15, only a document with smart fields version 16, only one with a
-            // slot that requires a phone code version 17, only one with a payment field version 18,
-            // only one with an approver or a slot's allowed addresses version 19, and only one with
-            // a date that may stay empty, where the host allows it, `OPTIONAL_DATES_FROM`
-            // ([`LIVE_SCHEMA_VERSION`]), which older verifiers refuse rather than misread.
-            schema_version: if request.empty_optional_dates
-                && request.fields.iter().any(dates::is_optional)
-            {
-                schema::OPTIONAL_DATES_FROM
-            } else if request.signers.iter().any(|s| {
-                s.action == SlotAction::Approve || s.identity_policy.allowed_emails.is_some()
-            }) {
-                schema::APPROVAL_FROM
-            } else if request
-                .fields
-                .iter()
-                .any(|f| f.field_type == FieldType::Payment)
-            {
-                schema::PAYMENT_FROM
-            } else if request.signers.iter().any(|s| {
-                s.identity_policy
-                    .required_methods
-                    .contains(&oidc::Method::Phone)
-            }) {
-                schema::PHONE_FROM
-            } else if request.fields.iter().any(form::uses_smart_fields) {
-                schema::SMART_FIELDS_FROM
-            } else if request.test {
-                TEST_SCHEMA_VERSION
-            } else {
-                LIVE_SCHEMA_VERSION
-            },
-            envelope_id: crypto::random_id(),
-            title: request.title.clone(),
-            created_by: identity.email.clone(),
-            created_at: now.clone(),
-            created_by_pubkey: preparer_key.public_b64(),
-            created_by_id_token: request.id_token.clone(),
-            created_by_idp_jwk: request.idp_jwk.clone(),
-            created_by_issuer: identity.issuer.clone(),
-            created_by_email: identity.email.clone(),
-            created_by_audience: request.audience.clone(),
-            source_digest,
-            source_len: source_pdf.len() as u64,
-            documents: request.documents.clone(),
-            signers,
-            fields: request.fields.clone(),
-            policy: request.policy.clone(),
-            signatures: Vec::new(),
-            audit_log: Vec::new(),
-            service_link: request.service_link.clone(),
-            verify_at: request.verify_at.clone(),
-            // Every envelope this build prepares is of version 14 or 15: the signers choose their
-            // initials (`signer-v1`, from version 12).
-            initials_rule: Some(InitialsRule::SignerV1),
-            stamp: request.stamp.clone(),
-            opening: request.opening.clone(),
-            test: request.test,
-        };
+    let mut envelope = Envelope {
+        // A live document keeps version 14, byte for byte what earlier builds wrote; only a test
+        // document needs version 15, only a document with smart fields version 16, only one with a
+        // slot that requires a phone code version 17, only one with a payment field version 18,
+        // only one with an approver or a slot's allowed addresses version 19, and only one with
+        // a date that may stay empty, where the host allows it, `OPTIONAL_DATES_FROM`, and only
+        // one whose host asks for every script `UNICODE_TEXT_FROM` ([`LIVE_SCHEMA_VERSION`]), which older verifiers refuse rather than misread.
+        schema_version: if request.unicode_text {
+            schema::UNICODE_TEXT_FROM
+        } else if request.empty_optional_dates && request.fields.iter().any(dates::is_optional) {
+            schema::OPTIONAL_DATES_FROM
+        } else if request
+            .signers
+            .iter()
+            .any(|s| s.action == SlotAction::Approve || s.identity_policy.allowed_emails.is_some())
+        {
+            schema::APPROVAL_FROM
+        } else if request
+            .fields
+            .iter()
+            .any(|f| f.field_type == FieldType::Payment)
+        {
+            schema::PAYMENT_FROM
+        } else if request.signers.iter().any(|s| {
+            s.identity_policy
+                .required_methods
+                .contains(&oidc::Method::Phone)
+        }) {
+            schema::PHONE_FROM
+        } else if request.fields.iter().any(form::uses_smart_fields) {
+            schema::SMART_FIELDS_FROM
+        } else if request.test {
+            TEST_SCHEMA_VERSION
+        } else {
+            LIVE_SCHEMA_VERSION
+        },
+        envelope_id: crypto::random_id(),
+        title: request.title.clone(),
+        created_by: identity.email.clone(),
+        created_at: now.clone(),
+        created_by_pubkey: preparer_key.public_b64(),
+        created_by_id_token: request.id_token.clone(),
+        created_by_idp_jwk: request.idp_jwk.clone(),
+        created_by_issuer: identity.issuer.clone(),
+        created_by_email: identity.email.clone(),
+        created_by_audience: request.audience.clone(),
+        source_digest,
+        source_len: source_pdf.len() as u64,
+        documents: request.documents.clone(),
+        signers,
+        fields: sealed_fields(request),
+        policy: request.policy.clone(),
+        signatures: Vec::new(),
+        audit_log: Vec::new(),
+        service_link: request.service_link.clone(),
+        verify_at: request.verify_at.clone(),
+        // Every envelope this build prepares is of version 14 or 15: the signers choose their
+        // initials (`signer-v1`, from version 12).
+        initials_rule: Some(InitialsRule::SignerV1),
+        stamp: request.stamp.clone(),
+        opening: request.opening.clone(),
+        test: request.test,
+    };
     tamper(&mut envelope);
 
     let actor_name = display_name(&identity);
@@ -2087,6 +2125,7 @@ fn sign_at(
         )));
     }
 
+    let book = letter_book(env.schema_version, request)?;
     sign_core(
         &digests,
         env,
@@ -2095,6 +2134,7 @@ fn sign_at(
         &proof,
         timestamper,
         reserve_timestamp,
+        book,
         tamper,
         redraw,
     )
@@ -2190,6 +2230,7 @@ fn sign_core(
     proof: &opening_flow::SignerProof,
     timestamper: Option<&dyn Timestamper>,
     reserve_timestamp: bool,
+    book: LetterBook,
     tamper: EnvelopeHook<'_>,
     redraw: DrawingHook<'_>,
 ) -> Result<Vec<u8>> {
@@ -2198,6 +2239,7 @@ fn sign_core(
     let identity = &proof.identity;
     let actor_name = display_name(identity);
     let kind = requested_kind(&env, &signer_id, request)?;
+    let letters = letter_forms(env.schema_version, request).filter(|_| kind.completes());
 
     let mut field_texts: Vec<FieldText> = Vec::new();
     let mut chosen_initials: Option<String> = None;
@@ -2230,7 +2272,7 @@ fn sign_core(
             .fields
             .iter()
             .filter(|f| f.assigned_signer == signer_id)
-            .filter_map(field_text)
+            .filter_map(|f| field_text(f, letters))
             .collect();
     }
 
@@ -2274,6 +2316,7 @@ fn sign_core(
         initials: chosen_initials,
         binding: proof.binding.clone(),
         attestations: request.attestations.clone(),
+        letters,
     };
     record.signature = signer_key.sign(&record_signing_payload(
         env.schema_version,
@@ -2332,6 +2375,7 @@ fn sign_core(
                 request.reason.clone(),
                 code,
                 &now,
+                letters,
             );
             // The signer's drawing goes only in their own box, beside the verified caption.
             appearance.ink = drawing.filter(|_| appearance.caption.is_some());
@@ -2365,12 +2409,30 @@ fn sign_core(
         files: attached,
         file_labels,
         field_texts,
+        letters: book,
         timestamper,
         reserve_timestamp,
     };
     redraw(&mut opts);
-    pades::pades_sign_increment(digests, signer_key, &opts)
-        .map_err(|e| SignPdfError::Workflow(format!("PAdES signing failed: {e}")))
+    pades::pades_sign_increment(digests, signer_key, &opts).map_err(|e| match e {
+        SignPdfError::LettersNeeded(_) => e,
+        e => SignPdfError::Workflow(format!("PAdES signing failed: {e}")),
+    })
+}
+
+/// How a revision of an envelope of version `schema_version` draws text for `request`: `None`
+/// before version 21.
+fn letter_forms(schema_version: u32, request: &SignRequest) -> Option<LetterForms> {
+    (schema_version >= schema::UNICODE_TEXT_FROM).then(|| request.letter_forms.unwrap_or_default())
+}
+
+/// The drawings `request` brings, each checked against the engine's hashes. Not read in an envelope
+/// that draws none.
+fn letter_book(schema_version: u32, request: &SignRequest) -> Result<LetterBook> {
+    if letter_forms(schema_version, request).is_none_or(|f| f == LetterForms::Plain) {
+        return Ok(LetterBook::default());
+    }
+    LetterBook::from_files(&request.letters)
 }
 
 /// The kind of the record `request` makes in slot `signer_id`: a decline, or what completes the
@@ -2428,6 +2490,7 @@ fn fill_signer_fields(
     now: &str,
     stamp: &mut dyn FnMut(&mut Envelope) -> Result<()>,
 ) -> Result<Vec<EmbeddedFile>> {
+    let letters = letter_forms(env.schema_version, request);
     // Apply field values, ensuring they belong to this signer.
     for (fid, val) in &request.field_values {
         let field = env
@@ -2476,7 +2539,14 @@ fn fill_signer_fields(
             }
             let (w, h) = (field.rect.w as f32, field.rect.h as f32);
             let drawn = field.check().map(|c| c.display(text)).unwrap_or_default();
-            if pades::layout_multiline(&drawn, w, h).is_none() {
+            if letters.is_some() {
+                // What the sender filled in was checked before sending: the signer may not be
+                // able to shorten it.
+                let fit = value_fit_with(field, text, letters);
+                if !fit.whole && !holds_prefill(field, text) {
+                    return Err(does_not_fit(field, fit));
+                }
+            } else if pades::layout_multiline(&drawn, w, h).is_none() {
                 return Err(SignPdfError::Workflow(format!(
                     "the text does not fit in field {fid}: shorten it or use fewer lines"
                 )));
@@ -2517,8 +2587,20 @@ fn fill_signer_fields(
             }
             date.to_string()
         } else {
-            // Text: canonical when the field has a format (version 8), within its length.
-            checked_text(field, val)?
+            // Text: canonical when the field has a format (version 8), within its length. From
+            // version 21, one the signer typed freely must show whole.
+            let text = checked_text(field, val)?;
+            if letters.is_some_and(|l| l != LetterForms::Plain)
+                && field.field_type == FieldType::Text
+                && field.value_format.is_none()
+                && !holds_prefill(field, &text)
+            {
+                let fit = value_fit_with(field, &text, letters);
+                if !fit.whole {
+                    return Err(does_not_fit(field, fit));
+                }
+            }
+            text
         });
     }
     let attached = apply_attachments(env, signer_id, &request.attachments)?;
@@ -3218,7 +3300,7 @@ fn verify_inner(
             &algorithms,
             dss,
             &mut report,
-        );
+        )?;
         if let Some(w) = timestamp_policy_warning(e0.policy.signature_timestamps, &status) {
             report.record(about(w, &status));
         }
@@ -4020,7 +4102,8 @@ fn check_preparer_revision(
     status
 }
 
-/// Check signer revision `k` (1-based among signatures) against its predecessor.
+/// Check signer revision `k` (1-based among signatures) against its predecessor. An error, not a
+/// verdict, for a record of a newer service ([`SignPdfError::NewerWord`]).
 #[allow(clippy::too_many_arguments)]
 fn check_signer_revision(
     digests: &DocumentDigests<'_>,
@@ -4032,7 +4115,7 @@ fn check_signer_revision(
     algorithms: &Algorithms,
     dss: Option<&Dss>,
     report: &mut VerificationReport,
-) -> SignatureStatus {
+) -> Result<SignatureStatus> {
     let fp = sha256_hex(&cur.pades.signer_pubkey_sec1);
     let mut status = SignatureStatus {
         index: k as u32,
@@ -4129,6 +4212,8 @@ fn check_signer_revision(
 
     // PDF-level changes in this increment must be limited to this signer's own additions.
     let mut added: Vec<AddedAnnotation> = Vec::new();
+    // What the signature box does not show of the verified email address.
+    let mut box_notes: Vec<&'static MessageCode> = Vec::new();
     let audit = match &cur.audit {
         Some(audit) => audit,
         None => &Err(SignPdfError::Pades("the revision was not audited".into())),
@@ -4364,6 +4449,7 @@ fn check_signer_revision(
                         m::SIGNATURE_BOX_MISMATCH,
                         check_signature_box(&cur.env, r, &added, &identity, code),
                     ));
+                    box_notes = signature_box_notes(&cur.env, r, &identity, code);
                     let primary = primary_signature_field(&cur.env, &r.signer_id).map(|f| &f.id);
                     for f in cur.env.fields.iter().filter(|f| {
                         f.assigned_signer == r.signer_id
@@ -4406,6 +4492,17 @@ fn check_signer_revision(
                             identity.email, identity.issuer
                         );
                     }
+                }
+                // Written by a newer service: no verdict, as for a newer version. A revision that
+                // already failed another check keeps that verdict.
+                Err(f) if f.code == m::ERR_UNSUPPORTED_VERSION.code => {
+                    if problems.is_empty() {
+                        return Err(SignPdfError::NewerWord(f.text));
+                    }
+                    problems.push(Finding::new(
+                        m::OPENING_MALFORMED,
+                        format!("this build does not know {}", f.text),
+                    ));
                 }
                 Err(f) => problems.push(f),
             },
@@ -4486,6 +4583,64 @@ fn check_signer_revision(
 
     if problems.is_empty() {
         status.valid = trust_from_str(&status.identity_trust).is_acceptable();
+        for f in record.iter().filter(|r| r.kind.completes()).flat_map(|r| {
+            cur.env
+                .fields
+                .iter()
+                .filter(|f| f.assigned_signer == r.signer_id)
+        }) {
+            let letters = record.as_ref().and_then(|r| r.letters);
+            let Some(text) = field_text(f, letters) else {
+                continue;
+            };
+            if pades::lacks_letters(&text.text, letters.and_then(LetterForms::region)) {
+                report.record(
+                    Finding::new(
+                        m::LETTERS_NOT_SHOWN,
+                        format!(
+                            "{}: field {} ({}): the page shows '?' in place of a letter; the \
+                             signed record holds the full text",
+                            label(&f.assigned_signer),
+                            f.id,
+                            form::display_name(f)
+                        ),
+                    )
+                    .signer(f.assigned_signer.clone())
+                    .revision(k as u32),
+                );
+            }
+            if !pades::shows_whole(&text) {
+                let what = if is_choice(f) { "caption" } else { "value" };
+                report.record(
+                    Finding::new(
+                        m::VALUE_NOT_SHOWN_WHOLE,
+                        format!(
+                            "{}: field {} ({}): the page does not show its full {what}; the \
+                             signed record holds the full {what}",
+                            label(&f.assigned_signer),
+                            f.id,
+                            form::display_name(f)
+                        ),
+                    )
+                    .signer(f.assigned_signer.clone())
+                    .revision(k as u32),
+                );
+            }
+        }
+        for code in box_notes {
+            let why = if code.code == m::IDENTITY_NOT_SHOWN_WHOLE.code {
+                "the signature box does not show the full email address; the signed record holds it"
+            } else {
+                "the signature box shows '?' in place of a letter of the email address; the \
+                 signed record holds the full address"
+            };
+            let slot = record.as_ref().map_or("", |r| r.signer_id.as_str());
+            report.record(
+                Finding::new(code, format!("{}: {why}", label(slot)))
+                    .signer(slot.to_string())
+                    .revision(k as u32),
+            );
+        }
         if let Some(r) = record.as_ref().filter(|r| r.kind == RecordKind::Signed) {
             report_payment(&cur.env, r, payment_issuer, k as u32, report);
         }
@@ -4507,7 +4662,7 @@ fn check_signer_revision(
             });
         }
     }
-    status
+    Ok(status)
 }
 
 /// The envelope intent a preparer pins: everything except per-signature progress.
@@ -4804,7 +4959,15 @@ fn check_added_annotations(
             problems.push("an existing annotation was re-attached to a page".into());
             continue;
         }
-        problems.extend(a.shape_problems.iter().cloned());
+        // The fonts of the letter set are written only from version 21, whose revisions are rebuilt
+        // byte for byte: the rebuild holds them to the pinned drawings.
+        let may_use_set = rec.letters.is_some_and(|l| l != LetterForms::Plain);
+        problems.extend(
+            a.shape_problems
+                .iter()
+                .filter(|p| !(may_use_set && p.as_str() == pades::OTHER_FONTS))
+                .cloned(),
+        );
         match (a.subtype.as_str(), a.field_type.as_deref()) {
             ("Widget", Some("Sig")) => {
                 widgets += 1;
@@ -4834,13 +4997,13 @@ fn check_added_annotations(
                     .find(|f| a.name.as_deref() == Some(field_annotation_name(&f.id).as_str()));
                 // Only a field that shows something has an annotation: one on a field that shows
                 // nothing would draw an appearance nothing is compared with.
-                match field.and_then(|f| Some((f, field_text(f)?))) {
+                match field.and_then(|f| Some((f, field_text(f, rec.letters)?))) {
                     Some((f, expected))
                         if f.assigned_signer == rec.signer_id
                             && rec.kind.completes()
                             && a.page_index == f.page
                             && rect_eq(a.rect, field_rect(f))
-                            && contents_match(f, a.contents.as_deref())
+                            && contents_match(f, rec.letters, a.contents.as_deref())
                             && !seen_fields.contains(&f.id) =>
                     {
                         seen_fields.push(f.id.clone());
@@ -4867,7 +5030,7 @@ fn check_added_annotations(
             .iter()
             .filter(|f| f.assigned_signer == rec.signer_id)
         {
-            if field_text(f).is_some() && !seen_fields.contains(&f.id) {
+            if field_text(f, rec.letters).is_some() && !seen_fields.contains(&f.id) {
                 problems.push(format!(
                     "field {} has a recorded value that the page does not show",
                     f.id
@@ -4893,7 +5056,7 @@ fn check_signature_box(
     if !rec.kind.completes() {
         return Vec::new();
     }
-    let caption = signature_caption(env, identity, rec.kind, code, &rec.signed_at);
+    let caption = signature_caption(env, identity, rec.kind, code, &rec.signed_at, rec.letters);
     added
         .iter()
         .filter(|a| a.subtype == "Widget" && a.field_type.as_deref() == Some("Sig"))
@@ -4903,17 +5066,88 @@ fn check_signature_box(
         .collect()
 }
 
+/// What a valid signature box does not show of the verified email address: cut
+/// ([`m::IDENTITY_NOT_SHOWN_WHOLE`]), or with `?` for a letter ([`m::LETTERS_NOT_SHOWN`]). Neither makes the signature invalid: the signer cannot shorten the
+/// address their provider gives.
+fn signature_box_notes(
+    env: &Envelope,
+    rec: &SignatureRecord,
+    identity: &VerifiedIdentity,
+    code: &str,
+) -> Vec<&'static MessageCode> {
+    let field = primary_signature_field(env, &rec.signer_id).filter(|_| rec.kind.completes());
+    let Some(field) = field else {
+        return Vec::new();
+    };
+    let caption = signature_caption(env, identity, rec.kind, code, &rec.signed_at, rec.letters);
+    let mut out = Vec::new();
+    if !pades::shows_name_whole(field_rect(field), &caption, rec.drawing.is_some()) {
+        out.push(m::IDENTITY_NOT_SHOWN_WHOLE);
+    }
+    if pades::lacks_letters(
+        &caption.signer_name,
+        rec.letters.and_then(LetterForms::region),
+    ) {
+        out.push(m::LETTERS_NOT_SHOWN);
+    }
+    out
+}
+
 /// The annotation that shows the value of field `f` on its page (`None` when nothing is drawn).
-/// Signing writes it; verifying recomputes it and compares.
-fn field_text(f: &Field) -> Option<FieldText> {
+/// Signing writes it; verifying recomputes it and compares. `letters` is what the signer's record
+/// names: from version 21 the text is composed (NFC).
+fn field_text(f: &Field, letters: Option<LetterForms>) -> Option<FieldText> {
     rendered(f).map(|(text, mark)| FieldText {
         name: field_annotation_name(&f.id),
         page_index: f.page,
         rect: field_rect(f),
-        text,
+        text: match letters {
+            Some(_) => crate::letters::typeset::compose(&text),
+            None => text,
+        },
         mark,
         multiline: f.field_type == FieldType::Multiline,
+        letters: letters.and_then(LetterForms::region),
     })
+}
+
+/// Whether field `f` shows `value` whole on the page, and how much of it fits, for a host to check
+/// before sending (the values the sender fills in) and beside the field (what the signer types).
+/// `value` is an entry or the stored value; the counts are of the text as it is drawn
+/// ([`pades::TextFit`]). For a checkbox or radio option they are of the caption beside its mark,
+/// whatever `value` says.
+///
+/// Signing does not refuse a value that does not fit on one line, and the verifier warns
+/// (`value_not_shown_whole`): documents already signed keep their verdict.
+pub fn value_fit(f: &Field, value: &str) -> pades::TextFit {
+    value_fit_with(f, value, None)
+}
+
+/// [`value_fit`] in an envelope of schema version 21 ([`PrepareRequest::unicode_text`]), where
+/// `letters` is how the signer's revision draws text ([`SignRequest::letter_forms`]). There signing
+/// refuses a text the signer typed that does not show whole, unless its field has a format.
+/// `None`: an older version.
+pub fn value_fit_with(f: &Field, value: &str, letters: Option<LetterForms>) -> pades::TextFit {
+    let stored = if is_choice(f) {
+        "true".to_string()
+    } else {
+        f.check()
+            .ok()
+            .and_then(|c| c.check(value).ok())
+            .unwrap_or_else(|| value.to_string())
+    };
+    let filled = Field {
+        value: Some(stored),
+        ..f.clone()
+    };
+    match field_text(&filled, letters) {
+        Some(text) => pades::text_fit(&text),
+        None => pades::TextFit {
+            whole: true,
+            characters: 0,
+            fits: 0,
+        },
+    }
 }
 
 /// The caption of a signer's signature box, from what the verifier has checked: the verified
@@ -4924,13 +5158,19 @@ fn signature_caption(
     kind: RecordKind,
     code: &str,
     signed_at: &str,
+    letters: Option<LetterForms>,
 ) -> SignatureCaption {
+    let name = display_name(identity);
     SignatureCaption {
-        signer_name: display_name(identity),
+        signer_name: match letters {
+            Some(_) => crate::letters::typeset::compose(&name),
+            None => name,
+        },
         code: code.to_string(),
         signed_at: human_time(signed_at),
         issuer: issuer_label(&identity.issuer),
         look: signature_look(env),
+        letters: letters.and_then(LetterForms::region),
         approval: kind == RecordKind::Approved,
     }
 }
@@ -4958,7 +5198,11 @@ pub fn document_id_look(env: &Envelope) -> StampLook {
 /// rendition (every non-ASCII character as `?`) is what the engine wrote before it drew the
 /// WinAnsi range; documents signed then must still verify. A field that renders nothing has no
 /// annotation, so no `/Contents` matches it.
-fn contents_match(f: &Field, contents: Option<&str>) -> bool {
+fn contents_match(f: &Field, letters: Option<LetterForms>, contents: Option<&str>) -> bool {
+    if letters.is_some() {
+        let text = field_text(f, letters).map(|t| pades::field_text_contents(&t));
+        return text.is_some() && text.as_deref() == contents;
+    }
     let multiline = f.field_type == FieldType::Multiline;
     match (rendered(f), contents) {
         (Some((text, mark)), Some(contents)) => {
@@ -5260,6 +5504,51 @@ pub fn check_smart_fields(
         signing_order,
         prefill_fits,
     )
+}
+
+/// The fields as `request` has them sealed: where optional dates may not stay empty but the version
+/// would let them ([`PrepareRequest::unicode_text`]), they are required.
+fn sealed_fields(request: &PrepareRequest) -> Vec<Field> {
+    let mut fields = request.fields.clone();
+    if request.unicode_text && !request.empty_optional_dates {
+        for f in fields.iter_mut().filter(|f| dates::is_optional(f)) {
+            f.required = true;
+        }
+    }
+    fields
+}
+
+/// Refuse a text the sender filled in that its field does not show whole (envelope schema version
+/// 21): the signer could not shorten it. It must fit with the letter set, and without it for a
+/// signer whose device cannot load it.
+fn check_prefill_shows_whole(f: &Field, value: &str) -> Result<()> {
+    if !matches!(f.field_type, FieldType::Text | FieldType::Multiline) {
+        return Ok(());
+    }
+    let cut = [LetterForms::Sc, LetterForms::Plain]
+        .map(|forms| value_fit_with(f, value, Some(forms)))
+        .into_iter()
+        .filter(|fit| !fit.whole)
+        .min_by_key(|fit| fit.fits);
+    cut.map_or(Ok(()), |fit| Err(does_not_fit(f, fit)))
+}
+
+/// The refusal of a text that field `f` does not show whole: it names the field and says how much
+/// fits.
+fn does_not_fit(f: &Field, fit: pades::TextFit) -> SignPdfError {
+    SignPdfError::Workflow(format!(
+        "the text does not fit in field {} ({}): only {} of its {} characters fit; shorten it or \
+         use fewer lines",
+        f.id,
+        form::display_name(f),
+        fit.fits,
+        fit.characters
+    ))
+}
+
+/// Whether field `f` holds what the sender filled in, unchanged.
+fn holds_prefill(f: &Field, value: &str) -> bool {
+    f.prefill.as_ref().is_some_and(|p| p.value == value)
 }
 
 /// Whether field `f` takes `value` as a prefilled value, as the envelope stores it ([`form::Prefill`]):
@@ -6819,6 +7108,7 @@ pub use opening_flow::{
 /// appearance, falling back to an invisible signature when the signer has no such field. When
 /// the signature is visible, a caption (`Signed by:` + name + verification code/time/provider)
 /// is attached.
+#[allow(clippy::too_many_arguments)]
 fn appearance_for(
     env: &Envelope,
     signer_id: &str,
@@ -6827,6 +7117,7 @@ fn appearance_for(
     reason: Option<String>,
     code: &str,
     signed_at: &str,
+    letters: Option<LetterForms>,
 ) -> SignAppearance {
     let name = display_name(identity);
     let field = primary_signature_field(env, signer_id);
@@ -6834,7 +7125,7 @@ fn appearance_for(
         Some(f) => (f.page, Some(field_rect(f))),
         None => (0, None),
     };
-    let caption = rect.map(|_| signature_caption(env, identity, kind, code, signed_at));
+    let caption = rect.map(|_| signature_caption(env, identity, kind, code, signed_at, letters));
     SignAppearance {
         name,
         reason: dictionary_reason(kind, reason),
@@ -6936,6 +7227,26 @@ pub mod testing {
         sign(pdf, signer_key, request)
     }
 
+    /// Sign `pdf` like [`sign`], but let `edit` change the bytes of the revision's objects in
+    /// place before they are signed: a modified signing client that writes other fonts, drawings
+    /// or text operators than the engine does.
+    pub fn sign_edited(
+        pdf: &[u8],
+        signer_key: &KeyPair,
+        request: &SignRequest,
+        edit: impl Fn(&mut [u8]) + 'static,
+    ) -> Result<Vec<u8>> {
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                pades::EDIT.with(|e| *e.borrow_mut() = None);
+            }
+        }
+        pades::EDIT.with(|e| *e.borrow_mut() = Some(Box::new(edit)));
+        let _clear = Clear;
+        sign(pdf, signer_key, request)
+    }
+
     /// Sign `pdf` like [`sign`], but let `redraw` change what is drawn on the page (the
     /// signature box, the field values) after the engine has decided it: a modified signing
     /// client that records one thing and shows another.
@@ -6972,6 +7283,13 @@ pub mod testing {
         let mut added = audit.added_annotations;
         tamper(&env, &mut added);
         check_added_annotations(&env, &rec, &added)
+    }
+
+    /// Sign the last record of `env` again with `key` after a test changed it.
+    pub fn resign_last_record(env: &mut Envelope, key: &KeyPair) {
+        let r = env.signatures.last().expect("a signature record");
+        let payload = record_signing_payload(env.schema_version, &env.envelope_id, r);
+        env.signatures.last_mut().unwrap().signature = key.sign(&payload);
     }
 
     /// Seal the last audit entry of `env` again with `key` after a test changed it: what a
@@ -7096,6 +7414,7 @@ mod tests {
             drawing: None,
             initials: None,
             attestations: Vec::new(),
+            letters: None,
         };
         let env = Envelope {
             opening: None,
@@ -7501,17 +7820,17 @@ mod tests {
             payment: None,
         };
         // What this version writes for the value...
-        assert!(contents_match(&f, Some("Jürgen Müller, Zürich")));
+        assert!(contents_match(&f, None, Some("Jürgen Müller, Zürich")));
         // ...and what versions wrote before they drew accented characters.
-        assert!(contents_match(&f, Some("J?rgen M?ller, Z?rich")));
+        assert!(contents_match(&f, None, Some("J?rgen M?ller, Z?rich")));
         // Anything else is a different answer.
-        assert!(!contents_match(&f, Some("Jurgen Muller, Zurich")));
-        assert!(!contents_match(&f, Some("Jürgen Müller, Zürich!")));
-        assert!(!contents_match(&f, None));
+        assert!(!contents_match(&f, None, Some("Jurgen Muller, Zurich")));
+        assert!(!contents_match(&f, None, Some("Jürgen Müller, Zürich!")));
+        assert!(!contents_match(&f, None, None));
         // A field with nothing to draw has no annotation at all (review 2026-11-09 C1).
         f.value = None;
-        assert!(!contents_match(&f, None));
-        assert!(!contents_match(&f, Some("")));
+        assert!(!contents_match(&f, None, None));
+        assert!(!contents_match(&f, None, Some("")));
     }
 
     #[test]

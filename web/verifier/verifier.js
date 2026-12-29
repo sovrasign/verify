@@ -374,7 +374,8 @@ function renderRevision(s) {
   const kindName = word("kind_", s.kind);
   head.append(el("strong", s.signer_id ? t("slot", { kind: kindName, id: s.signer_id }) : kindName));
   if (s.test) head.append(tag(t("tag_test"), "test"));
-  head.append(tag(s.valid ? t("valid") : t("not_valid"), s.valid ? "ok" : "bad"));
+  // Waiting for a trusted timestamp is no failure: the tag that follows says it.
+  if (s.identity_trust !== "no-trusted-time") head.append(tag(s.valid ? t("valid") : t("not_valid"), s.valid ? "ok" : "bad"));
   if (s.identity_trust) {
     const kind = { trusted: "ok", "insecure-dev": "warn", "no-trusted-time": "warn" }[s.identity_trust] || "bad";
     head.append(tag(word("trust_", s.identity_trust), kind));
@@ -539,6 +540,8 @@ function renderReport(report) {
   lastError = null;
   document.getElementById("result").hidden = false;
   const verdict = document.getElementById("verdict");
+  // Nobody signed or approved this copy; it can't show whether its envelope has ended.
+  const unsigned = !(report.signatures || []).some((s) => s.kind !== "declined");
   // A test signature (from a signing service's sandbox, whose provider the trust store marks as a
   // test anchor) is said first, before anything else: such a document is never valid.
   if (report.test) {
@@ -546,6 +549,9 @@ function renderReport(report) {
     verdict.replaceChildren(el("strong", t("verdict_test")));
     verdict.append(el("div", t("test_note")));
     verdict.append(el("div", report.integrity_ok ? t("test_intact") : t("test_broken")));
+  } else if (unsigned && (report.valid || report.trusted_time_pending)) {
+    verdict.className = "verdict warn";
+    verdict.textContent = t("verdict_unsigned");
   } else if (report.valid) {
     verdict.className = "verdict ok";
     verdict.textContent = t(asksApproval(report.envelope) ? "verdict_valid_approvals" : "verdict_valid");
@@ -596,7 +602,7 @@ function renderReport(report) {
   }
   const approvals = asksApproval(env);
   const state = report.declined ? t("state_declined") : report.complete ? t("state_complete")
-    : t(approvals ? "state_outstanding_approvals" : "state_outstanding");
+    : unsigned ? t("state_unsigned") : t(approvals ? "state_outstanding_approvals" : "state_outstanding");
   summary.append(el("div", t("status", { state })));
   // The trusted upper bound on every signing time: what bounds the last revision bounds all.
   const revisions = [report.preparer, ...(report.signatures || [])].filter(Boolean);

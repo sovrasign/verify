@@ -24,6 +24,7 @@ use proptest::prelude::*;
 use signpdf_core::dates::DateFormat;
 use signpdf_core::initials::InitialsRule;
 use signpdf_core::ink::{PathSegment, SignatureDrawing};
+use signpdf_core::letters::LetterForms;
 use signpdf_core::model::{
     AuditAction, AuditEntry, EnvelopeDocument, EsignConsent, IdStamp, RecordKind, SignatureRecord,
     SlotAction, StampColor,
@@ -413,6 +414,7 @@ fn signature_record() -> impl Strategy<Value = SignatureRecord> {
                 utc_offset,
                 drawing,
                 initials,
+                letters: None,
             },
         )
 }
@@ -601,6 +603,17 @@ fn envelope() -> impl Strategy<Value = Envelope> {
         )
 }
 
+/// `env` in the current version, with what that version requires: its initials rule, and in each
+/// record that signs or approves how it draws text.
+fn current(mut env: Envelope) -> Envelope {
+    env.schema_version = signpdf_core::SCHEMA_VERSION;
+    env.initials_rule = Some(InitialsRule::SignerV1);
+    for r in &mut env.signatures {
+        r.letters = r.kind.completes().then_some(LetterForms::Sc);
+    }
+    env
+}
+
 // ---- 1. envelope serialization ------------------------------------------------------------------
 
 proptest! {
@@ -622,11 +635,11 @@ proptest! {
     /// one, or refuses to write it: never a silent loss. The current version writes everything.
     #[test]
     fn every_schema_version_round_trips_or_refuses(env in envelope(), to in 3u32..=signpdf_core::SCHEMA_VERSION) {
-        let mut env = Envelope { schema_version: to, ..env };
-        if to == signpdf_core::SCHEMA_VERSION {
-            // The current version requires its initials rule.
-            env.initials_rule = Some(InitialsRule::SignerV1);
-        }
+        let env = if to == signpdf_core::SCHEMA_VERSION {
+            current(env)
+        } else {
+            Envelope { schema_version: to, ..env }
+        };
         match encode_envelope(&env) {
             Ok(bytes) => {
                 let back = decode_envelope(&bytes).unwrap();
@@ -652,12 +665,7 @@ proptest! {
         at in any::<prop::sample::Index>(),
         byte in any::<u8>(),
     ) {
-        let env = Envelope {
-            schema_version: signpdf_core::SCHEMA_VERSION,
-            initials_rule: Some(InitialsRule::SignerV1),
-            ..env
-        };
-        let mut bytes = encode_envelope(&env).unwrap();
+        let mut bytes = encode_envelope(&current(env)).unwrap();
         let i = at.index(bytes.len());
         bytes[i] = byte;
         if let Ok(back) = decode_envelope(&bytes) {

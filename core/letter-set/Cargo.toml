@@ -1,0 +1,18 @@
+[package]
+name = "letter-set"
+description = "Makes the pinned letter drawings of signpdf-core from the Noto fonts. Never shipped."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+signpdf-core = { path = "../signpdf-core" }
+# The versions already in the tree: the font parser of typed signatures, the normalization of
+# stringprep, and the engine's own deflate.
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout"] }
+unicode-normalization = "0.1"
+miniz_oxide.workspace = true
+sha2.workspace = true
+hex.workspace = true

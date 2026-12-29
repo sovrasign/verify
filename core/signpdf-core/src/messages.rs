@@ -321,6 +321,12 @@ catalogue! {
         "A payment in this document is a test: no money moved.");
     PHONE_ATTESTATION_INVALID = ("phone_attestation_invalid", Warning,
         "A signer's phone confirmation cannot be checked, so it does not count.");
+    VALUE_NOT_SHOWN_WHOLE = ("value_not_shown_whole", Warning,
+        "The page does not show the full value of a field, or the full text beside a checkbox or option. The signed record holds the full text.");
+    IDENTITY_NOT_SHOWN_WHOLE = ("identity_not_shown_whole", Warning,
+        "A signature box does not show the signer's full email address. The signed record holds the full address.");
+    LETTERS_NOT_SHOWN = ("letters_not_shown", Warning,
+        "The page shows '?' in place of some characters. The signed record holds the full text.");
 
     // ---- Engine errors (crate::SignPdfError::code) ---------------------------------------------
     ERR_WORKFLOW = ("workflow", Refusal,
@@ -341,6 +347,8 @@ catalogue! {
         "The documents are larger than an envelope may be (50 MB).");
     ERR_UNSUPPORTED_VERSION = ("unsupported_version", Refusal,
         "This document was made by a newer version: update the app or reload the page.");
+    ERR_LETTERS_NEEDED = ("letters_needed", Refusal,
+        "The shapes of some characters must be loaded before signing.");
     ERR_IO = ("io", Refusal,
         "A file could not be read or written.");
 
@@ -487,6 +495,7 @@ mod tests {
                 found: 9,
                 newest: 7,
             },
+            SignPdfError::NewerWord(String::new()),
             SignPdfError::Io(std::io::Error::other("x")),
             SignPdfError::Serde(serde_json::from_str::<u8>("x").unwrap_err()),
         ];

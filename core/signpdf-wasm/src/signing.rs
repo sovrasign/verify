@@ -98,6 +98,7 @@ use serde::Deserialize;
 use signpdf_core::crypto::{b64_decode_pub, b64_encode_pub, random_id, sha256_hex, KeyPair};
 use signpdf_core::documents::wire;
 use signpdf_core::intake;
+use signpdf_core::letters::GroupAddress;
 use signpdf_core::{
     check_increment, combine_documents, compute_nonce, embed_increment_signature_timestamp,
     embed_signature_timestamp, extract_document, increment_signature_timestamp_digest, prepare,
@@ -358,6 +359,26 @@ pub unsafe extern "C" fn signpdf_sign(
         let request: SignRequest = parse_json(request, "sign request")?;
         with_key(key, |kp| sign(pdf, kp, &request).map_err(engine_err))
     })())
+}
+
+thread_local! {
+    /// The groups the last [`crate::ERR_LETTERS_NEEDED`] asks for.
+    static NEEDED: RefCell<Vec<GroupAddress>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Keep the groups `e` asks for, which its message leaves out.
+pub(crate) fn note_needed(e: &signpdf_core::SignPdfError) {
+    if let signpdf_core::SignPdfError::LettersNeeded(groups) = e {
+        NEEDED.with(|n| n.borrow_mut().clone_from(groups));
+    }
+}
+
+/// The groups of the letter set that the last refusal to sign with [`crate::ERR_LETTERS_NEEDED`] asks for,
+/// written as [`crate::signpdf_letters_for`] writes them. Asking empties the list.
+#[no_mangle]
+pub extern "C" fn signpdf_letters_needed() -> i32 {
+    let needed = NEEDED.with(|n| std::mem::take(&mut *n.borrow_mut()));
+    finish(crate::group_names(&needed))
 }
 
 /// [`signpdf_sign`] with room for a PAdES B-T signature timestamp, which the page adds next with
@@ -1058,7 +1079,7 @@ pub unsafe extern "C" fn signpdf_sign_external_abort(json_ptr: *const u8, json_l
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{signpdf_verify, OK};
+    use crate::{signpdf_verify, ERR_LETTERS_NEEDED, OK};
     use signpdf_core::oidc::testing::shared_es256;
     use signpdf_core::TrustStore;
 
@@ -1268,6 +1289,58 @@ mod tests {
         assert_eq!(report["signatures"][0]["idp_email"], "dan@example.com");
         assert_eq!(report["signatures"][1]["kind"], "signed");
         assert!(report["signatures"][1].get("group").is_none());
+    }
+
+    /// Which drawings a signature needs has a call of its own: the refusal's message names none, and
+    /// neither does a message about an argument that cannot be read.
+    #[test]
+    fn the_drawings_needed_are_asked_for_apart_from_the_message() {
+        let source = signpdf_core::container::make_sample_pdf("WASM letters test");
+        let (key, nonce) = new_key(&source);
+        let (id_token, idp_jwk) = login("preparer@example.com", &nonce);
+        let mut note = field("note", "s1");
+        note["field_type"] = "text".into();
+        note["rect"]["y"] = 300.0.into();
+        let request = serde_json::to_vec(&serde_json::json!({
+            "title": "WASM letters",
+            "signers": [signer("s1", "alice@example.com", 1)],
+            "fields": [field("f1", "s1"), note],
+            "policy": { "signing_order": "sequential", "allowed_signature_types": ["PAdES"] },
+            "id_token": id_token, "idp_jwk": idp_jwk, "audience": AUDIENCE,
+            "allowed_issuers": [ISSUER], "unicode_text": true,
+        }))
+        .unwrap();
+        assert_eq!(call3(signpdf_prepare, &source, &request, &key), OK);
+        let doc = result();
+        let (key, nonce) = new_key(&doc);
+        let (id_token, idp_jwk) = login("alice@example.com", &nonce);
+        let sign = |forms: &str| {
+            let req = serde_json::to_vec(&serde_json::json!({
+                "id_token": id_token, "idp_jwk": idp_jwk, "audience": AUDIENCE,
+                "allowed_issuers": [ISSUER], "letter_forms": forms,
+                "field_values": [["note", "Łu 王"]],
+            }))
+            .unwrap();
+            let status = call3(signpdf_sign, &doc, &req, &key);
+            (status, String::from_utf8_lossy(&result()).into_owned())
+        };
+        assert_eq!(
+            sign("tc"),
+            (
+                ERR_LETTERS_NEEDED,
+                "the drawings of some characters are needed to sign".into()
+            )
+        );
+        assert_eq!(signpdf_letters_needed(), OK);
+        let needed = json_result();
+        assert_eq!(
+            needed,
+            serde_json::json!(["common:2", "common:7", "common:14", "tc:738"])
+        );
+        assert_eq!(signpdf_letters_needed(), OK);
+        assert_eq!(json_result(), serde_json::json!([]));
+        // The key is still there: the page can sign without the drawings.
+        assert_eq!(sign("plain").0, OK);
     }
 
     /// The browser's two-step B-T signature over the ABI, with the engine's test TSA.

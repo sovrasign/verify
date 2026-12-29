@@ -47,6 +47,22 @@ pub enum SignPdfError {
     )]
     UnsupportedSchemaVersion { found: u64, newest: u32 },
 
+    /// The document's version is one this build reads, but a part its service signed uses a word
+    /// this build does not know: a newer service wrote it ([`crate::opening::VIAS`]). As for
+    /// [`Self::UnsupportedSchemaVersion`], verification cannot judge the document.
+    #[error(
+        "unsupported version: this document uses {0}, which this build does not know; update the \
+         app or reload the page"
+    )]
+    NewerWord(String),
+
+    /// Signing draws letters outside the standard font, and the request has no drawing for some of
+    /// them: the host fetches these groups of the letter set ([`crate::letters`]), adds them to
+    /// [`crate::SignRequest::letters`] and signs again. The message does not name them: they tell
+    /// some of the letters of the text.
+    #[error("the drawings of some characters are needed to sign")]
+    LettersNeeded(Vec<crate::letters::GroupAddress>),
+
     /// A payment field's terms, amount or value were refused ([`crate::payment`]).
     #[error("payment error: {0} ({})", .0.code)]
     Payment(#[from] crate::payment::PaymentError),
@@ -74,7 +90,10 @@ impl SignPdfError {
             SignPdfError::Crypto(_) => m::ERR_CRYPTO,
             SignPdfError::Keystore(_) => m::ERR_KEYSTORE,
             SignPdfError::TooLarge(_) => m::ERR_TOO_LARGE,
-            SignPdfError::UnsupportedSchemaVersion { .. } => m::ERR_UNSUPPORTED_VERSION,
+            SignPdfError::UnsupportedSchemaVersion { .. } | SignPdfError::NewerWord(_) => {
+                m::ERR_UNSUPPORTED_VERSION
+            }
+            SignPdfError::LettersNeeded(_) => m::ERR_LETTERS_NEEDED,
             SignPdfError::Payment(e) => return e.code,
             SignPdfError::Io(_) => m::ERR_IO,
         };

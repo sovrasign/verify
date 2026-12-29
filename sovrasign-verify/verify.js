@@ -22,6 +22,7 @@ import {
   countPdfSignatures,
   documentsView,
   documentTimeLine,
+  failures,
   errorVerdict,
   factsView,
   formChecksView,
@@ -63,6 +64,7 @@ let trust = null; // the trust list in use (the engine's JSON format)
 let published = null; // the service's published list, when it loaded
 let currentPdf = null; // Uint8Array
 let currentName = "";
+let currentForm = ""; // the page of the public form the file is a copy of, or ""
 
 // --- the engine -------------------------------------------------------------------------------
 
@@ -132,6 +134,11 @@ async function call(name, ...args) {
   const code = ex[name](...ptrs.flat());
   const bytes = new Uint8Array(ex.memory.buffer, ex.signpdf_result_ptr(), ex.signpdf_result_len()).slice();
   return { code, bytes };
+}
+
+/** Whether the engine this page was built with has the operation. */
+async function exported(name) {
+  return WebAssembly.Module.exports(await loadModule()).some((e) => e.name === name);
 }
 
 async function callOk(name, ...args) {
@@ -519,7 +526,9 @@ function renderSignerRow(r) {
   }
   if (r.group) who.append(el("span", r.group, "addr"));
   tr.append(who);
-  tr.append(el("td", r.did, "did"));
+  const did = el("td", r.did, "did");
+  if (r.filled) did.append(el("p", r.filled, "small muted"));
+  tr.append(did);
   const how = el("td", r.method || "—", "how");
   for (const line of r.alerts) how.append(el("p", line, "why"));
   tr.append(how);
@@ -532,7 +541,7 @@ function renderSignerRow(r) {
 
 /** What signers agreed to pay, one block each: a test payment says so first. */
 function renderPayments(report) {
-  const payments = paymentsView(report, trust);
+  const payments = paymentsView(report, trust, location.host);
   for (const p of payments) {
     const div = el("div", undefined, "payment");
     if (p.test) div.append(el("p", p.test, "test"));
@@ -589,7 +598,7 @@ function renderTimestamps(report) {
 function renderProblems(report, form) {
   const box = $("problems");
   box.replaceChildren();
-  const failed = report.messages || [];
+  const failed = failures(report);
   if (failed.length) {
     const d = el("details", undefined, "card");
     const summary = el("summary", t("problems_technical"));
@@ -613,6 +622,7 @@ function renderProblems(report, form) {
 
 /** Clears what one file showed, before the next result is laid out. */
 function clearResult() {
+  currentForm = "";
   for (const id of ["facts", "form-checks", "summary", "revisions", "payments", "timestamps", "problems", "audit", "tech", "tech-documents", "tech-signatures", "public-form"]) $(id).replaceChildren();
   $("public-form").hidden = true;
   $("signers-card").hidden = true;
@@ -647,6 +657,7 @@ function renderReport(report) {
   }
 
   const form = publicFormView(report, trust, location.host);
+  currentForm = form?.page || "";
   if (form) $("public-form").append(el("h2", form.title), ...(form.note ? [el("p", form.note, "why")] : []), ...form.lines.map((l) => el("p", l, "line")));
   $("public-form").hidden = !form;
 
@@ -882,7 +893,12 @@ window.addEventListener("DOMContentLoaded", async () => {
     try {
       const name = `${(currentName || "document").replace(/\.pdf$/i, "")} - certificate.pdf`;
       // Sovrasign names itself in the certificate (title, footer, how to check the signed PDF).
-      const cert = await callOk("signpdf_certificate_named", currentPdf, trustBytes(), encoder.encode("Sovrasign"));
+      // For a public form of ours, its page's address too: the certificate then says what this page says.
+      const named = [currentPdf, trustBytes(), encoder.encode("Sovrasign")];
+      const cert =
+        currentForm && (await exported("signpdf_certificate_for_form"))
+          ? await callOk("signpdf_certificate_for_form", ...named, encoder.encode(currentForm))
+          : await callOk("signpdf_certificate_named", ...named);
       download(cert, name, "application/pdf");
     } catch (e) {
       renderError(e);
