@@ -157,6 +157,7 @@ const TRUST_WHY = new Set([
   "algorithm-not-accepted",
   "insufficient-level",
   "insecure-dev",
+  "workspace",
 ]);
 const trustWhy = (code) => (TRUST_WHY.has(code) ? t(`why_${code.replaceAll("-", "_")}`) : t("why_other", { code }));
 
@@ -468,6 +469,68 @@ function verifiedEmail(s) {
   return s.idp_email && s.identity_trust === "trusted" ? s.idp_email : "";
 }
 
+/** What an ID token says. The engine checks its signature (`identity_trust`); this only reads it. */
+function claimsOf(token) {
+  try {
+    const body = atob(String(token).split(".")[1].replaceAll("-", "+").replaceAll("_", "/"));
+    return JSON.parse(new TextDecoder().decode(Uint8Array.from(body, (c) => c.charCodeAt(0))));
+  } catch {
+    return null;
+  }
+}
+
+/** The token says it is a workspace of ours, not a person (docs/design/form-publisher-identity.md). */
+const isWorkspace = (claims) => typeof claims?.sub === "string" && claims.sub.startsWith("workspace:");
+
+/**
+ * The report as this page reads it. A workspace's sign-in says who published a form, and only that:
+ * nobody signs, approves or declines with it. Our service refuses such a file, but one can be made
+ * without it, and the engine finds the sign-in itself sound. So a signature that names a workspace of
+ * ours is not verified as a person here, the document is not "valid", and the address in the sign-in,
+ * which is nobody's, is not shown. Any other report comes back as it is.
+ */
+export function peopleOnly(report, trust) {
+  const made = report?.envelope?.signatures || [];
+  const byWorkspace = (s) =>
+    s.kind !== "prepared" &&
+    isOurs(s.idp_issuer, trust) &&
+    made.some((m) => m.signer_id === s.signer_id && (isWorkspace({ sub: m.idp_subject }) || isWorkspace(claimsOf(m.id_token))));
+  const wrong = (report?.signatures || []).filter(byWorkspace);
+  if (!wrong.length) return report;
+  const addresses = new Set(wrong.map((s) => s.idp_email).filter(Boolean));
+  const out = JSON.parse(JSON.stringify(report), (_, v) =>
+    typeof v === "string" ? [...addresses].reduce((text, a) => text.replaceAll(a, t("who_unverified")), v) : v,
+  );
+  out.valid = false;
+  out.complete = false;
+  out.trusted_time_pending = false;
+  out.signatures = report.signatures.map((s, i) =>
+    byWorkspace(s)
+      ? { ...out.signatures[i], valid: false, identity_trust: "workspace", idp_email: "", idp_issuer: "", idp_actor: null, level: "", basis: [], detail: "" }
+      : out.signatures[i],
+  );
+  return out;
+}
+
+/**
+ * The workspace that published a form, when the file names one in place of a person
+ * (docs/design/form-publisher-identity.md): {who, name}, or null for any other document. Its token
+ * carries an address that is nobody's (`....invalid`), only because the format wants one: the page never
+ * shows it. `who`:
+ * the workspace's name, which it chose itself, or other words when there is none or when the
+ * identity does not count.
+ */
+export function publisherOf(report, trust) {
+  const p = report?.preparer;
+  const claims = p && claimsOf(report.envelope?.created_by_id_token);
+  if (!isWorkspace(claims) || claims.iss !== p.idp_issuer) return null;
+  if (p.identity_trust !== "trusted") return { who: t("who_unverified"), name: "" };
+  if (!isOurs(p.idp_issuer, trust)) return null;
+  const given = typeof claims.name === "string" ? claims.name.trim() : "";
+  const name = given.includes("@") ? "" : given;
+  return { who: name || t("who_workspace"), name };
+}
+
 // Identity reasons that only say this verifier's trust list does not hold the provider, its key
 // or the app the sign-in was made for, or that no trusted timestamp covers the signature yet: the
 // signature may well be sound, but this page cannot confirm who made it.
@@ -517,21 +580,23 @@ function statedMethod(s, trust) {
  * {role, who, label, email, valid, tags: [{text, kind}], method, identity: [lines], why, time,
  *  bounds, consent, code, detail}. `who` is the verified email (or "Unverified identity"); `label`
  * is the sender's unverified name for the slot (or their own), in words, or "". Who prepared a form
- * from a public link of ours published it: they sent it to nobody. A form's first signer has no
- * `label`: their slot's name is the form's own placeholder.
+ * from a public link of ours published it: they sent it to nobody. Where the file names a workspace
+ * instead (publisherOf), `who` is its name and `email` is "". A form's first signer has no `label`:
+ * their slot's name is the form's own placeholder.
  */
 export function revisionView(s, report, trust, pageHost = "") {
   const env = report.envelope || {};
   const slot = slotNamed(report, publicFormView(report, trust, pageHost), s.signer_id);
   const preparer = s.kind === "prepared";
-  const published = preparer && publicFormView(report, trust, pageHost) !== null;
+  const workspace = preparer ? publisherOf(report, trust) : null;
+  const published = preparer && (workspace !== null || publicFormView(report, trust, pageHost) !== null);
   const act = published ? "published" : preparer ? "sent" : actOf(s);
   const role = t(published ? "role_published" : preparer ? "role_prepared" : `role_${act}`);
-  const email = verifiedEmail(s);
-  const who = email || t("who_unverified");
+  const email = workspace ? "" : verifiedEmail(s);
+  const who = workspace?.who || email || t("who_unverified");
   const given = (preparer ? env.created_by : slot?.name) || "";
   // Someone of a signing group (schema 19): the engine names the group beside who acted.
-  const label = s.group ? t("label_group", { group: s.group }) : given && given !== email ? t(preparer ? "label_preparer" : "label_slot", { name: given }) : "";
+  const label = s.group ? t("label_group", { group: s.group }) : workspace ? (workspace.name ? t("label_workspace") : "") : given && given !== email ? t(preparer ? "label_preparer" : "label_slot", { name: given }) : "";
   // Prepared through an app (the token's RFC 8693 `act`, as its provider states it): Sovrasign
   // prepared revision 0 for its member, who confirmed the send in that app.
   // The app's name is the one it registered: shown as text, never as the headline.
@@ -546,7 +611,8 @@ export function revisionView(s, report, trust, pageHost = "") {
 
   const status = revisionStatus(s, report);
   const tags = [statusTag(status)];
-  if (s.level) {
+  // A level says how an address was confirmed: a workspace has none to confirm.
+  if (s.level && !workspace) {
     const ours = (s.basis || []).some((b) => isOurs(b.issuer, trust));
     const via = ours ? ` · ${t("via_service", { service: "Sovrasign" })}` : "";
     tags.push({ text: `${s.level} ${levelName(s.level)}${via}`.trim(), kind: "level" });
@@ -554,13 +620,14 @@ export function revisionView(s, report, trust, pageHost = "") {
 
   // Identity: the evidence in its long form; without trusted evidence, who claimed it and why
   // it does not count.
-  const identity = (s.basis || []).length
-    ? s.basis.map((b) => evidenceText(b, s.idp_email, trust, preparer, act === "approved"))
-    : s.idp_email || s.idp_issuer
+  const basis = s.basis || [];
+  const identity = basis.length
+    ? basis.filter(() => !workspace).map((b) => evidenceText(b, s.idp_email, trust, preparer, act === "approved"))
+    : !workspace && (s.idp_email || s.idp_issuer)
       ? [t("id_stated", { email: s.idp_email || t("id_an_address"), provider: providerName(s.idp_issuer, trust) })]
       : [];
   const method =
-    [...new Set((s.basis || []).map((b) => methodText(b, trust)).filter(Boolean))].join(", ") || statedMethod(s, trust);
+    [...new Set(basis.map((b) => methodText(b, trust)).filter(Boolean))].join(", ") || statedMethod(s, trust);
   const why = s.identity_trust && s.identity_trust !== "trusted" ? trustWhy(s.identity_trust === "no-trusted-time" && unsigned(report) ? "no-trusted-time-unsigned" : s.identity_trust) : "";
 
   // Time.
@@ -642,7 +709,7 @@ export function revisionCard(view) {
 const PUBLIC_FORM = /^https:\/\/([^/?#]+)\/about-public-links#[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.[1-9]\d*$/;
 
 /**
- * A form from a public link of ours (Run 75): {title, note, lines, page, first}, or null for any other document, and
+ * A form from a public link of ours (Run 75): {title, note, line, more, page, first}, or null for any other document, and
  * for one the check found something wrong with. The file's address is only what its preparer says,
  * so it counts when our own identity service confirmed who prepared the file and the address is ours:
  * that service's host, or this page's (`pageHost`) or one beside it (app.x and sign.x). The words
@@ -660,7 +727,8 @@ export function publicFormView(report, trust, pageHost = "") {
   return {
     title: t("public_form_title"),
     note: closingNote(report),
-    lines: [t("public_form_what"), t("public_form_proves"), t("public_form_copy", { sha256: report.document_sha256 })],
+    line: t("public_form_what"),
+    more: [t("public_form_first"), t("public_form_proves"), t("public_form_copy", { sha256: report.document_sha256 })],
     page: report.service_link.split("#")[0],
     first: firstSigner(report),
   };
@@ -766,11 +834,11 @@ export function shownWarnings(report, form) {
 
 /**
  * The summary's "Sent by" line: the preparer's verified email, never the envelope's own fields
- * (which the sender typed), or "" when the preparer's identity is not verified.
+ * (which the sender typed), or "" when the preparer's identity is not verified or is a workspace's.
  */
-export function senderLine(report) {
+export function senderLine(report, trust) {
   const prep = report.preparer;
-  const email = prep ? verifiedEmail(prep) : "";
+  const email = prep && !publisherOf(report, trust) ? verifiedEmail(prep) : "";
   return email ? t("sent_by", { email }) : "";
 }
 
@@ -1014,9 +1082,14 @@ const worse = (a, b) => (RANK[b] > RANK[a] ? b : a);
 
 const AUDIT_ACTIONS = new Set(["prepared", "signed", "approved", "declined"]);
 
-/** One line of the activity the service recorded in the document: {time, what, who, detail}. */
-export function auditView(e) {
+/**
+ * One line of the activity the service recorded in the document: {time, what, who, detail}. A form
+ * its workspace published names the workspace: the entry's own words hold the address in its sign-in, which is nobody's.
+ */
+export function auditView(e, report, trust) {
   const action = String(e.action || "");
+  const workspace = action === "prepared" ? publisherOf(report, trust) : null;
+  if (workspace) return { time: fmtTime(e.at, { seconds: true }), what: t("did_published"), who: workspace.who, detail: "" };
   return {
     time: fmtTime(e.at, { seconds: true }),
     what: AUDIT_ACTIONS.has(action) ? t(`au_${action}`) : action,

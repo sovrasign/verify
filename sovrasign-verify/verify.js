@@ -29,7 +29,9 @@ import {
   isDevTrust,
   providerName,
   paymentsView,
+  peopleOnly,
   publicFormView,
+  publisherOf,
   shownWarnings,
   revisionCard,
   revisionView,
@@ -634,8 +636,9 @@ function clearResult() {
   $("raw").textContent = "";
 }
 
-function renderReport(report) {
+function renderReport(engine) {
   clearResult();
+  const report = peopleOnly(engine, trust);
   const v = verdict(report);
   // Valid, or changed after signing: the facts say why; every other verdict keeps its line.
   showVerdict(v, { explain: !(v.kind === "ok" || (v.kind === "bad" && !report.integrity_ok)), aboutDocument: true });
@@ -658,7 +661,11 @@ function renderReport(report) {
 
   const form = publicFormView(report, trust, location.host);
   currentForm = form?.page || "";
-  if (form) $("public-form").append(el("h2", form.title), ...(form.note ? [el("p", form.note, "why")] : []), ...form.lines.map((l) => el("p", l, "line")));
+  if (form) {
+    const more = el("details");
+    more.append(el("summary", t("details")), ...form.more.map((l) => el("p", l, "line")));
+    $("public-form").append(el("h2", form.title), ...(form.note ? [el("p", form.note, "why")] : []), el("p", form.line, "line"), more);
+  }
   $("public-form").hidden = !form;
 
   const rows = signerRows(report, trust, location.host);
@@ -677,7 +684,7 @@ function renderReport(report) {
 
   const audit = $("audit");
   for (const e of env.audit_log || []) {
-    const a = auditView(e);
+    const a = auditView(e, report, trust);
     const li = el("li");
     li.append(el("span", a.time, "time"));
     const what = el("span", undefined, "what");
@@ -719,10 +726,13 @@ function renderReport(report) {
   renderTimestamps(report);
   renderTechSignatures(report);
   $("tech-report").hidden = false;
-  $("raw").textContent = JSON.stringify(report, null, 2);
+  $("raw").textContent = JSON.stringify(engine, null, 2);
   $("raw-box").hidden = false;
-  // A certificate of completion for a document that checks out; never for a changed copy.
-  $("certificate").hidden = v.kind === "bad";
+  // A certificate of completion for a document that checks out; never for a changed copy. Nor for a
+  // form its workspace published: the engine's certificate names who prepared a file by the address
+  // in their sign-in, which for these forms is nobody's (docs/design/form-publisher-identity.md). Nor
+  // for one that a workspace's sign-in signed: that certificate would name the address as a person.
+  $("certificate").hidden = v.kind === "bad" || publisherOf(report, trust) !== null || report !== engine;
 }
 
 function renderError(error) {
